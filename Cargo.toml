@@ -1,8 +1,8 @@
 [package]
-name = "xcprobe"
+name = "ios-eye"
 version = "0.1.0"
 edition = "2024"
-description = "AI-native iOS UI positioning, visual anomaly, and performance testing CLI"
+description = "Outcome-first, Glass-Truth iOS UI & Performance Testing CLI for AI agents (zero-key Host-AI vision + OKLab diff + DTUHID touch)"
 license = "MIT"
 readme = "README.md"
 keywords = ["ios", "xcode", "testing", "cli", "performance"]

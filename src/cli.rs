@@ -1,12 +1,12 @@
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
-/// xcprobe — AI-native iOS UI positioning, visual anomaly, and performance testing CLI.
+/// ios-eye — Outcome-first, Glass-Truth iOS UI & Performance Testing CLI.
 #[derive(Parser, Debug)]
 #[command(
-    name = "xcprobe",
+    name = "ios-eye",
     version,
-    about = "AI-native iOS UI positioning, visual anomaly, and performance testing CLI",
+    about = "Outcome-first, Glass-Truth iOS UI & Performance Testing CLI for AI agents",
     long_about = None
 )]
 pub struct Cli {
@@ -193,7 +193,7 @@ pub struct VisualAiAssertArgs {
     #[arg(long)]
     pub file: Option<PathBuf>,
     /// Where to save captured screenshot when --file is not set (kept for host AI vision review)
-    #[arg(long, default_value = "/tmp/xcprobe-ai-assert.png")]
+    #[arg(long, default_value = "/tmp/ios-eye-ai-assert.png")]
     pub out: PathBuf,
     /// Target simulator UDID or "booted" (ignored if --file is provided)
     #[arg(long, default_value = "booted")]
@@ -221,7 +221,7 @@ pub struct VisualAiNoDefectsArgs {
     #[arg(long)]
     pub file: Option<PathBuf>,
     /// Where to save captured screenshot when --file is not set (kept for host AI vision review)
-    #[arg(long, default_value = "/tmp/xcprobe-ai-defects.png")]
+    #[arg(long, default_value = "/tmp/ios-eye-ai-defects.png")]
     pub out: PathBuf,
     /// Target simulator UDID or "booted" (ignored if --file is provided)
     #[arg(long, default_value = "booted")]
@@ -310,7 +310,7 @@ pub struct ChatProbeArgs {
     pub jump_threshold: f32,
 
     /// Output directory for frames and reports
-    #[arg(long, default_value = "xcprobe-report")]
+    #[arg(long, default_value = "ios-eye-report")]
     pub out: PathBuf,
 
     /// Report format to generate
@@ -351,7 +351,7 @@ pub struct RunScenarioArgs {
     pub scenario: PathBuf,
 
     /// Output directory for step screenshots and scenario-report.json
-    #[arg(long, default_value = "xcprobe-scenario-out")]
+    #[arg(long, default_value = "ios-eye-scenario-out")]
     pub out: PathBuf,
 
     /// Vision oracle mode for ai_assert / ai_no_defects: "host" (default, zero-key host AI) or "api"
@@ -441,7 +441,7 @@ pub enum DriverCommand {
     /// Export the zero-dependency Swift Real-Device HTTP Runner (XCPointerEventPath + AXClientSwizzler)
     Init {
         /// Destination Swift file path
-        #[arg(long, default_value = "XCProbeRunnerUITests.swift")]
+        #[arg(long, default_value = "IOSEyeRunnerUITests.swift")]
         out: PathBuf,
     },
     /// Check health/screen size of a running Real-Device HTTP Runner
@@ -487,7 +487,7 @@ pub struct PerfTraceArgs {
     pub max_hitch_ms_per_sec: f64,
 
     /// Output directory for .trace and perf-report.json
-    #[arg(long, default_value = "xcprobe-perf")]
+    #[arg(long, default_value = "ios-eye-perf")]
     pub out: PathBuf,
 
     /// Output JSON to stdout

@@ -75,16 +75,25 @@ impl VlmProvider {
         model_override: Option<&str>,
         endpoint_override: Option<&str>,
     ) -> Result<Self> {
-        if let Ok(key) = std::env::var("XCPROBE_VLM_API_KEY")
+        if let Ok(key) = std::env::var("IOS_EYE_VLM_API_KEY")
+            .or_else(|_| std::env::var("XCPROBE_VLM_API_KEY"))
             && !key.trim().is_empty()
         {
             let endpoint = endpoint_override
                 .map(str::to_string)
-                .or_else(|| std::env::var("XCPROBE_VLM_API_URL").ok())
+                .or_else(|| {
+                    std::env::var("IOS_EYE_VLM_API_URL")
+                        .or_else(|_| std::env::var("XCPROBE_VLM_API_URL"))
+                        .ok()
+                })
                 .unwrap_or_else(|| "https://api.openai.com/v1/chat/completions".to_string());
             let model = model_override
                 .map(str::to_string)
-                .or_else(|| std::env::var("XCPROBE_VLM_MODEL").ok())
+                .or_else(|| {
+                    std::env::var("IOS_EYE_VLM_MODEL")
+                        .or_else(|_| std::env::var("XCPROBE_VLM_MODEL"))
+                        .ok()
+                })
                 .unwrap_or_else(|| "gpt-4o-mini".to_string());
             return Ok(Self::OpenAiCompat {
                 endpoint,
@@ -125,7 +134,7 @@ impl VlmProvider {
         }
 
         bail!(
-            "No VLM API key configured. Set XCPROBE_VLM_API_KEY (plus optional XCPROBE_VLM_API_URL & XCPROBE_VLM_MODEL), GEMINI_API_KEY, or OPENAI_API_KEY."
+            "No VLM API key configured. Set IOS_EYE_VLM_API_KEY (plus optional IOS_EYE_VLM_API_URL & IOS_EYE_VLM_MODEL), GEMINI_API_KEY, or OPENAI_API_KEY."
         )
     }
 

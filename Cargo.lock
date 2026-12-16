@@ -310,6 +310,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "ios-eye"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "chrono",
+ "clap",
+ "image",
+ "serde",
+ "serde_json",
+ "serde_yaml_ng",
+]
+
+[[package]]
 name = "is_terminal_polyfill"
 version = "1.70.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -686,19 +699,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "eed2df9f5f458664c87437f6758f0d93085b06433bf66b2b84c23c19f3d2012c"
 dependencies = [
  "windows-link 0.101.0",
-]
-
-[[package]]
-name = "xcprobe"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "chrono",
- "clap",
- "image",
- "serde",
- "serde_json",
- "serde_yaml_ng",
 ]
 
 [[package]]

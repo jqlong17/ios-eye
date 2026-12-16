@@ -2,7 +2,7 @@ use anyhow::Result;
 use std::process::Command;
 
 pub fn run_doctor() -> Result<()> {
-    println!("xcprobe doctor — iOS toolchain readiness\n");
+    println!("ios-eye doctor — iOS toolchain readiness\n");
     check_tool("xcodebuild", &["-version"]);
     check_tool("xcrun simctl", &["simctl", "help"]);
     check_tool("xcrun devicectl", &["devicectl", "--version"]);

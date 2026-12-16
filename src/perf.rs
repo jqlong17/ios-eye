@@ -57,7 +57,7 @@ pub fn run_perf_trace(args: PerfTraceArgs) -> Result<()> {
 
     if !args.json {
         eprintln!(
-            "xcprobe perf trace: template=\"{}\" target={} (simulator={}) pid={} duration={}s",
+            "ios-eye perf trace: template=\"{}\" target={} (simulator={}) pid={} duration={}s",
             template, device_arg, is_simulator, pid, args.duration
         );
     }
@@ -127,7 +127,7 @@ pub fn run_perf_trace(args: PerfTraceArgs) -> Result<()> {
     let passed = hitch_ms_per_sec <= args.max_hitch_ms_per_sec;
 
     let report = PerfTraceReport {
-        tool: format!("xcprobe {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("ios-eye {}", env!("CARGO_PKG_VERSION")),
         target: device_arg,
         bundle: args.bundle,
         template,

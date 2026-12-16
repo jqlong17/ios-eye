@@ -121,7 +121,7 @@ pub fn write_html_report(report: &ChatProbeReport, out_dir: &Path) -> Result<Str
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<title>xcprobe Chat Position Report</title>
+<title>ios-eye Chat Position Report</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; margin: 0; background: #f4f4f1; color: #1d1e1c; }}
   .wrap {{ max-width: 1120px; margin: 0 auto; padding: 28px 20px 60px; }}
@@ -149,7 +149,7 @@ pub fn write_html_report(report: &ChatProbeReport, out_dir: &Path) -> Result<Str
 <div class="wrap">
   <div class="header">
     <div>
-      <h1>xcprobe · Chat Positioning Report</h1>
+      <h1>ios-eye · Chat Positioning Report</h1>
       <div class="sub">Target: {target} · Frames: {frames} · Interval: {interval}ms · Generated: {ts}</div>
     </div>
     <span class="badge {status_class}">{status_text}</span>

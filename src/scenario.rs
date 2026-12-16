@@ -175,9 +175,11 @@ pub struct AnchorTelemetry {
 
 impl AnchorTelemetry {
     pub fn parse_from_log_line(line: &str) -> Option<Self> {
-        let marker = "xcprobe.anchor";
-        let pos = line.find(marker)?;
-        let tail = &line[pos + marker.len()..];
+        let (pos, marker_len) = line
+            .find("ioseye.anchor")
+            .map(|p| (p, "ioseye.anchor".len()))
+            .or_else(|| line.find("xcprobe.anchor").map(|p| (p, "xcprobe.anchor".len())))?;
+        let tail = &line[pos + marker_len..];
         let mut dist = None;
         let mut top_y = None;
         let mut bottom_y = None;
@@ -735,7 +737,7 @@ pub fn run_scenario_file(
     );
 
     let mut report = ScenarioReport {
-        tool: format!("xcprobe {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("ios-eye {}", env!("CARGO_PKG_VERSION")),
         scenario_name: spec.name,
         generated_at: Utc::now().to_rfc3339(),
         target: spec.target,

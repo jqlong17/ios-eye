@@ -1,4 +1,4 @@
-# xcprobe
+# ios-eye
 
 [中文](./README.md) | **English**
 
@@ -8,7 +8,7 @@
 
 ---
 
-## Why `xcprobe`?
+## Why `ios-eye`?
 
 Most UI test suites test **internal code state** (view models, flags, accessibility queries) and proudly report `PASS` — even when the user opens the app and sees:
 - a **blank viewport** right after a long AI streaming message finishes;
@@ -16,30 +16,30 @@ Most UI test suites test **internal code state** (view models, flags, accessibil
 - **clipped / overlapping text** or a frozen loading spinner;
 - **UI jank / dropped frames** during high-frequency streaming.
 
-`xcprobe` flips the paradigm to **Outcome-First / Glass-Truth**:
+`ios-eye` flips the paradigm to **Outcome-First / Glass-Truth**:
 1. **Judge PASS/FAIL strictly from the terminal pixels & user-observable state** (not internal assumptions).
-2. **Zero-Key Host-AI Native Vision (`--oracle host`, default)**: When run by a multimodal coding agent (Antigravity, Claude Code, Cursor, etc.), `xcprobe` does **not** ask you to configure a separate `OPENAI_API_KEY` or `GEMINI_API_KEY`. It runs deterministic pixel & anchor gates first, then emits `[NEEDS_HOST_REVIEW]` + `host-review.json` so your host AI inspects the terminal screenshots directly with its built-in vision.
+2. **Zero-Key Host-AI Native Vision (`--oracle host`, default)**: When run by a multimodal coding agent (Antigravity, Claude Code, Cursor, etc.), `ios-eye` does **not** ask you to configure a separate `OPENAI_API_KEY` or `GEMINI_API_KEY`. It runs deterministic pixel & anchor gates first, then emits `[NEEDS_HOST_REVIEW]` + `host-review.json` so your host AI inspects the terminal screenshots directly with its built-in vision.
 3. **Reverse-Diagnose on Failure**: Pairs terminal screenshots and contrast-stretched perceptual Diff PNGs with synchronized OSLog anchor telemetry and `xctrace` performance traces.
 
 ---
 
 ## Key Capabilities
 
-- **OKLab Perceptual Diff + Highlight Diff PNG** (`xcprobe visual diff`)
+- **OKLab Perceptual Diff + Highlight Diff PNG** (`ios-eye visual diff`)
   - Pure-Rust OKLab Delta-E (`--perceptual-precision 0.98` ≈ Delta-E ≤ 2.0, human JND) filters subpixel anti-aliasing noise while catching real layout/content defects.
   - Fast-path raw-byte exact-match short-circuit.
   - Optional contrast-stretched magenta/red highlight Diff PNG (`--diff-out`).
-- **Anti-Flakiness Static Gate** (`xcprobe visual wait-static` / YAML `wait_until_static`)
+- **Anti-Flakiness Static Gate** (`ios-eye visual wait-static` / YAML `wait_until_static`)
   - Polls consecutive frames until `stable_frames` consecutive pairs settle within perceptual `max_diff` and have no blank-screen anomalies — eliminating brittle `sleep()` hacks.
-- **Chat Positioning & Blanking Probe** (`xcprobe chat probe-position` / `watch-log`)
+- **Chat Positioning & Blanking Probe** (`ios-eye chat probe-position` / `watch-log`)
   - Continuously samples a live chat screen to detect `BLANK_FULL_CONTENT`, `BLANK_AT_BOTTOM`, `BLANK_TO_CONTENT_SNAP`, `SUDDEN_FULL_JUMP`, and `SNAPPED_TO_LAST_BUBBLE_TOP`.
   - Generates JSON + visual HTML filmstrip reports.
-- **Declarative YAML Scenarios** (`xcprobe run <scenario.yaml>`)
-  - Combines `wait_until_static`, `assert_terminal` (pixel + OSLog `xcprobe.anchor` + `ai_assert` / `ai_no_defects`), and automatic Diff PNG export on unexpected jumps.
+- **Declarative YAML Scenarios** (`ios-eye run <scenario.yaml>`)
+  - Combines `wait_until_static`, `assert_terminal` (pixel + OSLog `ioseye.anchor` + `ai_assert` / `ai_no_defects`), and automatic Diff PNG export on unexpected jumps.
 - **Host-AI Vision Protocol + Headless CI Fallback** (`--oracle host` | `--oracle api`)
   - Ships with [`SKILL.md`](./SKILL.md) so host AI agents automatically inspect `host-review.json` PNGs before declaring final `PASS`.
-  - Supports `--oracle api` (`XCPROBE_VLM_API_KEY`, `GEMINI_API_KEY`, or `OPENAI_API_KEY`) for unattended CI pipelines.
-- **Hardware Performance Tracing** (`xcprobe perf trace`)
+  - Supports `--oracle api` (`IOS_EYE_VLM_API_KEY`, `GEMINI_API_KEY`, or `OPENAI_API_KEY`) for unattended CI pipelines.
+- **Hardware Performance Tracing** (`ios-eye perf trace`)
   - Wraps `xcrun xctrace` with platform-aware template selection (`Time Profiler` on Simulator, `Animation Hitches` on physical iOS devices).
 
 ---
@@ -52,17 +52,17 @@ Most UI test suites test **internal code state** (view models, flags, accessibil
 ## Installation
 
 ```bash
-git clone https://github.com/jqlong17/xcprobe.git
-cd xcprobe
+git clone https://github.com/jqlong17/ios-eye.git
+cd ios-eye
 cargo build --release
-ln -sf "$(pwd)/target/release/xcprobe" ~/.cargo/bin/xcprobe
+ln -sf "$(pwd)/target/release/ios-eye" ~/.cargo/bin/ios-eye
 ```
 
 Verify your environment:
 
 ```bash
-xcprobe doctor
-xcprobe device list
+ios-eye doctor
+ios-eye device list
 ```
 
 ---
@@ -72,14 +72,14 @@ xcprobe device list
 ### 1. Wait until the Simulator screen settles & check for blanking
 
 ```bash
-xcprobe visual wait-static --timeout-ms 5000
-xcprobe visual check
+ios-eye visual wait-static --timeout-ms 5000
+ios-eye visual check
 ```
 
 ### 2. Perceptual OKLab diff with contrast-stretched Diff PNG
 
 ```bash
-xcprobe visual diff before.png after.png \
+ios-eye visual diff before.png after.png \
   --perceptual-precision 0.98 \
   --diff-out diff.png
 ```
@@ -87,19 +87,19 @@ xcprobe visual diff before.png after.png \
 ### 3. Zero-key Host-AI semantic visual assertion
 
 ```bash
-xcprobe visual ai-assert \
+ios-eye visual ai-assert \
   --prompt "The latest chat bubble is fully visible above the composer with no blank area or clipped text"
 ```
 
-In default `--oracle host` mode, `xcprobe` captures the terminal PNG and prints a `[NEEDS_HOST_REVIEW]` packet for your host AI agent to inspect directly — **no API key needed**.
+In default `--oracle host` mode, `ios-eye` captures the terminal PNG and prints a `[NEEDS_HOST_REVIEW]` packet for your host AI agent to inspect directly — **no API key needed**.
 
 In headless CI (without a host agent), pass `--oracle api`:
 
 ```bash
-GEMINI_API_KEY=... xcprobe visual ai-no-defects --oracle api --fail-on-error
+GEMINI_API_KEY=... ios-eye visual ai-no-defects --oracle api --fail-on-error
 ```
 
-### 4. Declarative YAML scenario (`xcprobe run`)
+### 4. Declarative YAML scenario (`ios-eye run`)
 
 ```yaml
 name: "Chat Cold-Open & Terminal Anchor Check"
@@ -138,13 +138,13 @@ steps:
 Run it:
 
 ```bash
-xcprobe run examples/pobbot-chat-vlm.yaml --out /tmp/xcprobe-out --fail-on-error
+ios-eye run examples/pobbot-chat-vlm.yaml --out /tmp/ios-eye-out --fail-on-error
 ```
 
 ### 5. Live chat positioning probe (filmstrip + HTML report)
 
 ```bash
-xcprobe chat probe-position \
+ios-eye chat probe-position \
   --bundle com.example.myapp \
   --subsystem com.example.myapp \
   --duration 15 \
@@ -159,11 +159,11 @@ xcprobe chat probe-position \
 
 | Group | Subcommands | Purpose |
 | --- | --- | --- |
-| `doctor` | `xcprobe doctor` | Verify `xcrun`, `simctl`, `devicectl`, `xctrace` readiness |
+| `doctor` | `ios-eye doctor` | Verify `xcrun`, `simctl`, `devicectl`, `xctrace` readiness |
 | `device` | `list`, `boot` | Discover & boot iOS Simulators / physical devices |
 | `visual` | `check`, `diff`, `wait-static`, `ai-assert`, `ai-no-defects` | Pixel ground-truth, OKLab perceptual diff, static gate, Host-AI / VLM oracle |
 | `chat` | `probe-position`, `watch-log` | Continuous chat blanking / scroll-jump probe & OSLog stream |
-| `run` | `xcprobe run <file.yaml>` | Execute declarative Act + Terminal-Assert scenarios |
+| `run` | `ios-eye run <file.yaml>` | Execute declarative Act + Terminal-Assert scenarios |
 | `touch` | `tap`, `swipe`, `scroll` | Zero-XCUITest Simulator DTUHID or Real-Device HTTP Runner touch injection |
 | `driver` | `init`, `status`, `hierarchy` | Export & query the zero-dependency Swift Real-Device HTTP Runner |
 | `perf` | `trace` | Record & gate Instruments traces via `xctrace` |

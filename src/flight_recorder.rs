@@ -206,7 +206,7 @@ fn render_postmortem_markdown(
     oslog_lines: &[String],
 ) -> String {
     let mut md = String::new();
-    md.push_str(&format!("# xcprobe Flight Recorder Post-Mortem — {}\n\n", report.scenario_name));
+    md.push_str(&format!("# ios-eye Flight Recorder Post-Mortem — {}\n\n", report.scenario_name));
     md.push_str(&format!(
         "- **Status**: `{}` ({}/{} steps passed)\n- **Target**: `{}`\n- **Generated**: `{}`\n- **Tool**: `{}`\n- **Harvested `.ips` Crashes**: {}\n- **Captured OSLog Lines**: {}\n\n",
         report.status,
@@ -417,7 +417,7 @@ fn render_postmortem_html(
 <head>
 <meta charset="utf-8"/>
 <meta name="viewport" content="width=device-width,initial-scale=1"/>
-<title>xcprobe Post-Mortem — {title}</title>
+<title>ios-eye Post-Mortem — {title}</title>
 <style>
   body {{ font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", sans-serif; margin: 0; padding: 24px; background: #f6f6f3; color: #1f2328; }}
   .wrap {{ max-width: 1080px; margin: 0 auto; }}

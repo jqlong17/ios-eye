@@ -97,7 +97,7 @@ pub fn run_probe_position(args: ChatProbeArgs) -> Result<()> {
 
     if !args.json {
         eprintln!(
-            "xcprobe chat probe-position: target={} duration={}s interval={}ms",
+            "ios-eye chat probe-position: target={} duration={}s interval={}ms",
             args.target, args.duration, args.interval_ms
         );
     }
@@ -193,7 +193,7 @@ pub fn run_probe_position(args: ChatProbeArgs) -> Result<()> {
     }
 
     let report = ChatProbeReport {
-        tool: format!("xcprobe {}", env!("CARGO_PKG_VERSION")),
+        tool: format!("ios-eye {}", env!("CARGO_PKG_VERSION")),
         generated_at: Utc::now().to_rfc3339(),
         target: args.target,
         bundle: args.bundle,
