@@ -1,0 +1,58 @@
+name: "PobBot Live DTUHID Swipe + Flight Recorder End-to-End"
+target: booted
+bundle: com.ruska.pobbot.dev
+subsystem: com.ruska.pobbot
+terminate_first: true
+env:
+  POB_V3_SCREEN: chat
+top_inset: 0.14
+bottom_inset: 0.14
+
+steps:
+  - action: wait_until_static
+    timeout_ms: 8000
+    interval_ms: 300
+    max_diff: 0.005
+    perceptual_precision: 0.98
+    stable_frames: 2
+
+  - action: assert_terminal
+    label: "冷启动终态：底部贴底且非空白"
+    not_blank_bottom: true
+    not_blank_full: true
+    max_dist_from_bottom_pt: 40.0
+    no_snap_to_bubble_top: true
+
+  - action: gesture
+    kind: swipe_down
+    label: "DTUHID 零 XCUITest 真实下滑（向上翻阅历史消息）"
+    distance_pt: 320
+
+  - action: wait_until_static
+    timeout_ms: 4000
+    interval_ms: 250
+    max_diff: 0.005
+    stable_frames: 2
+
+  - action: assert_terminal
+    label: "翻阅历史消息后终态：非空白、无崩溃"
+    not_blank_bottom: true
+    not_blank_full: true
+
+  - action: gesture
+    kind: swipe_up
+    label: "DTUHID 上滑回到底部"
+    distance_pt: 360
+
+  - action: wait_until_static
+    timeout_ms: 4000
+    interval_ms: 250
+    max_diff: 0.005
+    stable_frames: 2
+
+  - action: assert_terminal
+    label: "回底后终态：底部消息完整可见且无跳顶"
+    not_blank_bottom: true
+    not_blank_full: true
+    no_snap_to_bubble_top: true
+    ai_no_defects: true

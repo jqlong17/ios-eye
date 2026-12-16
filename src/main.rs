@@ -2,17 +2,19 @@ mod chat;
 mod cli;
 mod device;
 mod doctor;
+mod flight_recorder;
 mod oracle_vlm;
 mod perf;
 mod report;
 mod scenario;
+mod touch;
 mod visual;
 
 use anyhow::Result;
 use clap::Parser;
 use cli::{
     ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, OracleModeArg, PerfCommand,
-    VisualCommand,
+    TouchCommand, VisualCommand,
 };
 use std::path::PathBuf;
 use visual::ContentInsets;
@@ -252,13 +254,93 @@ fn main() -> Result<()> {
                 &args.scenario,
                 &args.out,
                 mode,
+                args.runner_url.as_deref(),
                 args.json,
                 args.fail_on_error,
             )
         }
 
+        Commands::Touch { action } => match action {
+            TouchCommand::Tap {
+                nx,
+                ny,
+                target,
+                hold_ms,
+                runner_url,
+                json,
+            } => {
+                let res = touch::tap(&target, nx, ny, hold_ms, runner_url.as_deref())?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!("[OK] {} {} ({})", res.backend, res.action, res.detail);
+                }
+                Ok(())
+            }
+            TouchCommand::Swipe {
+                x1,
+                y1,
+                x2,
+                y2,
+                target,
+                duration_ms,
+                steps,
+                runner_url,
+                json,
+            } => {
+                let res = touch::swipe(
+                    &target,
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    duration_ms,
+                    steps,
+                    runner_url.as_deref(),
+                )?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!("[OK] {} {} ({})", res.backend, res.action, res.detail);
+                }
+                Ok(())
+            }
+            TouchCommand::Scroll {
+                direction,
+                target,
+                distance,
+                duration_ms,
+                runner_url,
+                json,
+            } => {
+                let res = touch::scroll(
+                    &target,
+                    &direction,
+                    distance,
+                    duration_ms,
+                    runner_url.as_deref(),
+                )?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    println!("[OK] {} {} ({})", res.backend, res.action, res.detail);
+                }
+                Ok(())
+            }
+        },
+
         Commands::Driver { action } => match action {
             DriverCommand::Init { out } => scenario::write_xcuitest_driver_template(&out),
+            DriverCommand::Status { runner_url } => {
+                let body = touch::runner_get(&runner_url, "/status")?;
+                println!("{body}");
+                Ok(())
+            }
+            DriverCommand::Hierarchy { runner_url } => {
+                let body = touch::runner_get(&runner_url, "/viewHierarchy")?;
+                println!("{body}");
+                Ok(())
+            }
         },
 
         Commands::Perf { action } => match action {

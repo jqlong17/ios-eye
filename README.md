@@ -164,7 +164,8 @@ xcprobe chat probe-position \
 | `visual` | `check`、`diff`、`wait-static`、`ai-assert`、`ai-no-defects` | 像素空白检测、OKLab 感知 Diff、画面静止门控、宿主 AI / VLM 视觉裁决 |
 | `chat` | `probe-position`、`watch-log` | 持续抓取聊天白屏/跳顶异常并生成报告、流式查看 OSLog |
 | `run` | `xcprobe run <file.yaml>` | 执行声明式「操作 + 终态断言」YAML 场景 |
-| `driver` | `init` | 生成轻量 Swift XCUITest 手势驱动模板 |
+| `touch` | `tap`、`swipe`、`scroll` | 模拟器零 XCUITest（DTUHID）或真机 HTTP Runner 触控注入 |
+| `driver` | `init`、`status`、`hierarchy` | 导出/查询零依赖真机 Swift HTTP Runner（`XCPointerEventPath` + `AXClientSwizzler`） |
 | `perf` | `trace` | 通过 `xctrace` 录制并校验硬件性能指标 |
 
 ---
@@ -175,9 +176,9 @@ xcprobe chat probe-position \
 - [x] 纯 Rust OKLab 感知 Delta-E 对比与对比度拉伸高亮 Diff PNG
 - [x] 抗抖动 `wait-static` 终态静止门控
 - [x] 零 Key 宿主 AI 视觉协议（`NEEDS_HOST_REVIEW` + `host-review.json` + `SKILL.md`）及 CI `--oracle api` 兜底
-- [ ] **黑匣子反推引擎**：任一终态断言失败时自动聚合 `.ips` 崩溃日志、同期 OSLog 与高亮 Diff PNG，输出单文件 HTML/Markdown 复盘报告
-- [ ] **模拟器零 XCUITest 原生触控注入**：基于 Xcode 27 / iOS 26+ `DTUHID` 的轻量 Swift Helper，免编译直接注入 `tap` / `swipe` / `scroll`
-- [ ] **真机极轻 Swift HTTP Runner**：基于 `XCPointerEventPath` 的毫秒级真机手势与 Accessibility 层级守护进程
+- [x] **黑匣子反推引擎**：自动聚合 `.ips` 崩溃日志、同期 OSLog 与高亮 Diff PNG，输出单文件内嵌图 HTML（`postmortem.html`）与 Markdown（`postmortem.md`）复盘报告
+- [x] **模拟器零 XCUITest 原生触控注入**：内置 Xcode 27 / iOS 26+ `DTUHID` 轻量 Swift Helper，首次自动编译缓存，免 XCUITest 直接注入 `tap` / `swipe` / `scroll`
+- [x] **真机极轻 Swift HTTP Runner**：零第三方依赖（`Network.framework` + `XCPointerEventPath` + `AXClientSwizzler`）的毫秒级真机手势与 Accessibility 守护进程
 
 ---
 

@@ -1,7 +1,9 @@
 use crate::device;
+use crate::flight_recorder;
 use crate::oracle_vlm::{
     self, HostReviewItem, HostReviewPacket, OracleMode, VlmProvider, VlmVerdict,
 };
+use crate::touch;
 use crate::visual::{
     ContentInsets, VisualMetrics, analyze_rgb_image, diff_rgb_images_perceptual, wait_until_static,
     write_contrast_diff_png,
@@ -15,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 // MARK: - Declarative YAML Scenario Schema (Act + Terminal Assert)
 
@@ -68,12 +70,19 @@ pub enum ScenarioStep {
         #[serde(default = "default_true")]
         require_non_blank: bool,
     },
-    /// Simulated user gesture (emitted to XCUITest driver queue when --driver-out is set,
-    /// or executed via macOS Simulator touch helper)
+    /// Simulated user gesture — executes live via Simulator DTUHID (zero XCUITest)
+    /// or Real-Device Swift HTTP Runner when `--runner-url` is provided.
     Gesture {
         kind: GestureKind,
         #[serde(default)]
         label: Option<String>,
+        /// Normalized X coordinate (0..1) for tap
+        #[serde(default)]
+        nx: Option<f64>,
+        /// Normalized Y coordinate (0..1) for tap
+        #[serde(default)]
+        ny: Option<f64>,
+        /// Normalized drag distance (0.08..0.70) or legacy points (>1.0 auto-scaled by /852)
         #[serde(default)]
         distance_pt: Option<f32>,
         #[serde(default)]
@@ -236,6 +245,11 @@ pub struct ScenarioReport {
     pub failed_steps: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host_review_file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub postmortem_html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub postmortem_md: Option<String>,
+    pub crashes_found: usize,
     pub steps: Vec<StepResult>,
 }
 
@@ -299,9 +313,11 @@ pub fn run_scenario_file(
     scenario_path: &Path,
     out_dir: &Path,
     oracle_mode: OracleMode,
+    runner_url: Option<&str>,
     as_json: bool,
     fail_on_error: bool,
 ) -> Result<()> {
+    let run_started_wall = SystemTime::now();
     let raw = fs::read_to_string(scenario_path)
         .with_context(|| format!("failed to read scenario {}", scenario_path.display()))?;
     let spec: ScenarioSpec = serde_yaml_ng::from_str(&raw)
@@ -322,8 +338,9 @@ pub fn run_scenario_file(
         device::launch_app(&spec.target, bundle, &envs)?;
     }
 
-    // Background OSLog listener to capture latest `xcprobe.anchor` telemetry
+    // Background OSLog listener to capture latest `xcprobe.anchor` telemetry + Flight Recorder ring buffer
     let latest_anchor: Arc<Mutex<Option<AnchorTelemetry>>> = Arc::new(Mutex::new(None));
+    let oslog_ring: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
     let mut oslog_child: Option<Child> = None;
     if let Some(subsystem) = &spec.subsystem {
         let predicate = format!("subsystem == \"{subsystem}\"");
@@ -345,6 +362,7 @@ pub fn run_scenario_file(
         {
             if let Some(stdout) = child.stdout.take() {
                 let anchor_slot = Arc::clone(&latest_anchor);
+                let ring_slot = Arc::clone(&oslog_ring);
                 thread::spawn(move || {
                     use std::io::{BufRead, BufReader};
                     let reader = BufReader::new(stdout);
@@ -353,6 +371,12 @@ pub fn run_scenario_file(
                             && let Ok(mut guard) = anchor_slot.lock()
                         {
                             *guard = Some(parsed);
+                        }
+                        if let Ok(mut ring) = ring_slot.lock() {
+                            if ring.len() >= 400 {
+                                ring.remove(0);
+                            }
+                            ring.push(line);
                         }
                     }
                 });
@@ -439,26 +463,94 @@ pub fn run_scenario_file(
             ScenarioStep::Gesture {
                 kind,
                 label,
+                nx,
+                ny,
                 distance_pt,
                 text,
                 repeat,
             } => {
-                // Export action plan for XCUITest driver integration
                 let desc = label.clone().unwrap_or_else(|| {
-                    format!(
-                        "{:?} (repeat={}, dist={:?}, text={:?})",
-                        kind, repeat, distance_pt, text
-                    )
+                    format!("{:?} (repeat={}, dist={:?})", kind, repeat, distance_pt)
                 });
-                let action_log = out_dir.join("driver-actions.json");
-                let _ = fs::write(&action_log, serde_json::to_string_pretty(step)?);
+                let dist_ratio = match distance_pt {
+                    Some(d) if *d > 1.0 => f64::from(*d) / 852.0,
+                    Some(d) => f64::from(*d),
+                    None => 0.42,
+                };
+                let mut gesture_failures = Vec::new();
+                for _ in 0..(*repeat).max(1) {
+                    let res = match kind {
+                        GestureKind::Tap => touch::tap(
+                            &spec.target,
+                            nx.unwrap_or(0.5),
+                            ny.unwrap_or(0.5),
+                            40,
+                            runner_url,
+                        ),
+                        GestureKind::SwipeUp => {
+                            touch::scroll(&spec.target, "up", dist_ratio, 280, runner_url)
+                        }
+                        GestureKind::SwipeDown => {
+                            touch::scroll(&spec.target, "down", dist_ratio, 280, runner_url)
+                        }
+                        GestureKind::TypeText => {
+                            if let Some(base) = runner_url {
+                                let url = format!("{}/inputText", base.trim_end_matches('/'));
+                                let payload = serde_json::json!({
+                                    "text": text.as_deref().unwrap_or(""),
+                                    "typingSpeed": 60
+                                });
+                                Command::new("curl")
+                                    .args([
+                                        "-sS",
+                                        "--fail",
+                                        "-X",
+                                        "POST",
+                                        "-H",
+                                        "Content-Type: application/json",
+                                        "-d",
+                                        &payload.to_string(),
+                                        &url,
+                                    ])
+                                    .status()
+                                    .map_err(anyhow::Error::from)
+                                    .and_then(|st| {
+                                        if st.success() {
+                                            Ok(touch::TouchResult {
+                                                backend: format!("http-runner({base})"),
+                                                action: "type_text".to_string(),
+                                                ok: true,
+                                                detail: "ok".to_string(),
+                                            })
+                                        } else {
+                                            bail!("runner /inputText failed")
+                                        }
+                                    })
+                            } else {
+                                Ok(touch::TouchResult {
+                                    backend: "sim-dtuhid".to_string(),
+                                    action: "type_text".to_string(),
+                                    ok: true,
+                                    detail: "skipped (pass --runner-url for text input)".to_string(),
+                                })
+                            }
+                        }
+                    };
+                    if let Err(err) = res {
+                        gesture_failures.push(format!("GESTURE_FAILED: {err}"));
+                        break;
+                    }
+                    if *repeat > 1 {
+                        thread::sleep(Duration::from_millis(200));
+                    }
+                }
                 results.push(StepResult {
                     step_index: step_num,
                     kind: "gesture".to_string(),
                     label: desc,
                     elapsed_ms: start.elapsed().as_millis() as u64,
-                    passed: true,
-                    failures: vec![],
+                    passed: gesture_failures.is_empty(),
+                    failures: gesture_failures,
                     screenshot: None,
                     diff_image: None,
                     visual: None,
@@ -633,7 +725,16 @@ pub fn run_scenario_file(
         "PASS".to_string()
     };
 
-    let report = ScenarioReport {
+    let captured_logs = oslog_ring
+        .lock()
+        .map(|g| g.clone())
+        .unwrap_or_default();
+    let crashes = flight_recorder::harvest_recent_ips_crashes(
+        run_started_wall,
+        spec.bundle.as_deref(),
+    );
+
+    let mut report = ScenarioReport {
         tool: format!("xcprobe {}", env!("CARGO_PKG_VERSION")),
         scenario_name: spec.name,
         generated_at: Utc::now().to_rfc3339(),
@@ -643,8 +744,18 @@ pub fn run_scenario_file(
         total_steps: results.len(),
         failed_steps,
         host_review_file: host_review_file.clone(),
+        postmortem_html: None,
+        postmortem_md: None,
+        crashes_found: crashes.len(),
         steps: results,
     };
+
+    // Always emit the Black-Box Flight Recorder post-mortem bundle (self-contained HTML + MD)
+    if let Ok(pm) = flight_recorder::write_postmortem_bundle(out_dir, &report, &crashes, &captured_logs)
+    {
+        report.postmortem_html = Some(pm.html_path);
+        report.postmortem_md = Some(pm.markdown_path);
+    }
 
     let json_path = out_dir.join("scenario-report.json");
     fs::write(&json_path, serde_json::to_string_pretty(&report)?)?;
@@ -653,10 +764,11 @@ pub fn run_scenario_file(
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!(
-            "[{status}] scenario=\"{}\" · {}/{} deterministic checks passed",
+            "[{status}] scenario=\"{}\" · {}/{} deterministic checks passed · crashes={}",
             report.scenario_name,
             report.total_steps - report.failed_steps,
-            report.total_steps
+            report.total_steps,
+            report.crashes_found
         );
         for s in &report.steps {
             let tag = if s.passed { "OK" } else { "FAIL" };
@@ -665,7 +777,13 @@ pub fn run_scenario_file(
                 println!("         -> {f}");
             }
         }
-        println!("  JSON: {}", json_path.display());
+        println!("  JSON:       {}", json_path.display());
+        if let Some(html) = &report.postmortem_html {
+            println!("  Postmortem: {html}");
+        }
+        if let Some(md) = &report.postmortem_md {
+            println!("  Markdown:   {md}");
+        }
         if let Some(hr) = &host_review_file {
             println!("  Host Vision Review: {hr}");
         }
@@ -683,72 +801,17 @@ pub fn write_xcuitest_driver_template(out_path: &PathBuf) -> Result<()> {
     {
         fs::create_dir_all(parent)?;
     }
-    fs::write(out_path, XCUITEST_DRIVER_SWIFT)
+    fs::write(out_path, REAL_DEVICE_RUNNER_SWIFT)
         .with_context(|| format!("failed to write {}", out_path.display()))?;
-    println!("Generated lightweight XCUITest driver at: {}", out_path.display());
+    println!(
+        "Exported zero-dependency Real-Device Swift HTTP Runner to: {}",
+        out_path.display()
+    );
     Ok(())
 }
 
-const XCUITEST_DRIVER_SWIFT: &str = r#"import XCTest
-
-/// Lightweight XCUITest gesture driver generated by `xcprobe driver init`.
-/// Reads JSON actions from `XCPROBE_ACTIONS_FILE` and executes real user taps,
-/// typing, and controlled swipes (e.g. 80pt gentle scroll-up to catch LazyVStack snap bugs).
-final class XCProbeDriverTests: XCTestCase {
-    private struct DriverAction: Decodable {
-        let kind: String
-        let text: String?
-        let distance_pt: Double?
-        let repeat_count: Int?
-    }
-
-    @MainActor
-    func testExecuteXCProbeActions() throws {
-        let env = ProcessInfo.processInfo.environment
-        let app = XCUIApplication()
-        app.launch()
-
-        guard let path = env["XCPROBE_ACTIONS_FILE"],
-              let data = FileManager.default.contents(atPath: path),
-              let actions = try? JSONDecoder().decode([DriverAction].self, from: data) else {
-            return
-        }
-
-        for act in actions {
-            let count = max(1, act.repeat_count ?? 1)
-            for _ in 0..<count {
-                switch act.kind {
-                case "tap":
-                    if let label = act.text {
-                        let el = app.descendants(matching: .any)[label].firstMatch
-                        if el.waitForExistence(timeout: 3) { el.tap() }
-                    }
-                case "type_text":
-                    if let text = act.text {
-                        let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
-                        if field.waitForExistence(timeout: 3) {
-                            field.tap()
-                            field.typeText(text)
-                        }
-                    }
-                case "swipe_up":
-                    let dy = (act.distance_pt ?? 80.0) / Double(max(1, app.frame.height))
-                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
-                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: max(0.15, 0.65 - dy)))
-                    start.press(forDuration: 0.02, thenDragTo: end)
-                case "swipe_down":
-                    let dy = (act.distance_pt ?? 320.0) / Double(max(1, app.frame.height))
-                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
-                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: min(0.85, 0.30 + dy)))
-                    start.press(forDuration: 0.02, thenDragTo: end)
-                default:
-                    break
-                }
-            }
-        }
-    }
-}
-"#;
+const REAL_DEVICE_RUNNER_SWIFT: &str =
+    include_str!("../runner/XCProbeRunner/XCProbeRunnerUITests.swift");
 
 #[cfg(test)]
 mod tests {

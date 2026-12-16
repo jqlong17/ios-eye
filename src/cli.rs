@@ -40,7 +40,13 @@ pub enum Commands {
     /// Run a declarative YAML scenario (simulate user actions + terminal state assertions)
     Run(RunScenarioArgs),
 
-    /// Generate or manage lightweight XCUITest gesture drivers
+    /// Native touch/swipe/scroll injection (Simulator DTUHID zero-XCUITest, or Real-Device HTTP Runner)
+    Touch {
+        #[command(subcommand)]
+        action: TouchCommand,
+    },
+
+    /// Generate or query the lightweight Real-Device Swift HTTP Runner
     Driver {
         #[command(subcommand)]
         action: DriverCommand,
@@ -352,6 +358,10 @@ pub struct RunScenarioArgs {
     #[arg(long, value_enum, default_value_t = OracleModeArg::Host)]
     pub oracle: OracleModeArg,
 
+    /// Optional Real-Device Swift HTTP Runner URL (e.g. http://127.0.0.1:22087); omit to use Simulator DTUHID
+    #[arg(long)]
+    pub runner_url: Option<String>,
+
     /// Print JSON report to stdout
     #[arg(long)]
     pub json: bool,
@@ -362,12 +372,89 @@ pub struct RunScenarioArgs {
 }
 
 #[derive(Subcommand, Debug)]
+pub enum TouchCommand {
+    /// Inject a normalized tap (nx, ny in 0.0..1.0)
+    Tap {
+        /// Normalized X coordinate (0.0 left .. 1.0 right)
+        nx: f64,
+        /// Normalized Y coordinate (0.0 top .. 1.0 bottom)
+        ny: f64,
+        /// Target simulator UDID or "booted"
+        #[arg(long, default_value = "booted")]
+        target: String,
+        /// Hold duration in milliseconds
+        #[arg(long, default_value_t = 40)]
+        hold_ms: u64,
+        /// Optional Real-Device HTTP Runner URL (e.g. http://127.0.0.1:22087)
+        #[arg(long)]
+        runner_url: Option<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Inject a normalized swipe from (x1, y1) to (x2, y2) in 0.0..1.0
+    Swipe {
+        x1: f64,
+        y1: f64,
+        x2: f64,
+        y2: f64,
+        /// Target simulator UDID or "booted"
+        #[arg(long, default_value = "booted")]
+        target: String,
+        /// Swipe duration in milliseconds
+        #[arg(long, default_value_t = 280)]
+        duration_ms: u64,
+        /// Interpolation steps (Simulator DTUHID)
+        #[arg(long, default_value_t = 18)]
+        steps: usize,
+        /// Optional Real-Device HTTP Runner URL
+        #[arg(long)]
+        runner_url: Option<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Directional scroll (up | down | left | right)
+    Scroll {
+        /// Direction: up (reveal lower content), down (scroll to older/upper content), left, right
+        direction: String,
+        /// Target simulator UDID or "booted"
+        #[arg(long, default_value = "booted")]
+        target: String,
+        /// Normalized drag distance (0.08..0.70)
+        #[arg(long, default_value_t = 0.42)]
+        distance: f64,
+        /// Swipe duration in milliseconds
+        #[arg(long, default_value_t = 280)]
+        duration_ms: u64,
+        /// Optional Real-Device HTTP Runner URL
+        #[arg(long)]
+        runner_url: Option<String>,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
 pub enum DriverCommand {
-    /// Generate a lightweight Swift XCUITest gesture driver (tap / type / swipe)
+    /// Export the zero-dependency Swift Real-Device HTTP Runner (XCPointerEventPath + AXClientSwizzler)
     Init {
         /// Destination Swift file path
-        #[arg(long, default_value = "XCProbeDriverTests.swift")]
+        #[arg(long, default_value = "XCProbeRunnerUITests.swift")]
         out: PathBuf,
+    },
+    /// Check health/screen size of a running Real-Device HTTP Runner
+    Status {
+        /// Runner base URL (default http://127.0.0.1:22087)
+        #[arg(long, default_value = "http://127.0.0.1:22087")]
+        runner_url: String,
+    },
+    /// Fetch foreground Accessibility hierarchy from a running Real-Device HTTP Runner
+    Hierarchy {
+        /// Runner base URL (default http://127.0.0.1:22087)
+        #[arg(long, default_value = "http://127.0.0.1:22087")]
+        runner_url: String,
     },
 }
 

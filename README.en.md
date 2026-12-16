@@ -164,7 +164,8 @@ xcprobe chat probe-position \
 | `visual` | `check`, `diff`, `wait-static`, `ai-assert`, `ai-no-defects` | Pixel ground-truth, OKLab perceptual diff, static gate, Host-AI / VLM oracle |
 | `chat` | `probe-position`, `watch-log` | Continuous chat blanking / scroll-jump probe & OSLog stream |
 | `run` | `xcprobe run <file.yaml>` | Execute declarative Act + Terminal-Assert scenarios |
-| `driver` | `init` | Generate lightweight Swift XCUITest gesture driver template |
+| `touch` | `tap`, `swipe`, `scroll` | Zero-XCUITest Simulator DTUHID or Real-Device HTTP Runner touch injection |
+| `driver` | `init`, `status`, `hierarchy` | Export & query the zero-dependency Swift Real-Device HTTP Runner |
 | `perf` | `trace` | Record & gate Instruments traces via `xctrace` |
 
 ---
@@ -175,9 +176,9 @@ xcprobe chat probe-position \
 - [x] Pure-Rust OKLab perceptual Delta-E diff & contrast-stretched highlight Diff PNG
 - [x] Anti-flakiness `wait-static` terminal settle gate
 - [x] Zero-key Host-AI Vision protocol (`NEEDS_HOST_REVIEW` + `host-review.json` + `SKILL.md`) with headless CI `--oracle api` fallback
-- [ ] **Black-Box Flight Recorder**: automatically harvest `.ips` crash reports, OSLog slices, and Diff PNGs into a single HTML/Markdown post-mortem bundle on any `FAIL`
-- [ ] **Zero-XCUITest Simulator Touch Injection**: lightweight Swift `DTUHID` helper (Xcode 27 / iOS 26+) for instant `tap` / `swipe` / `scroll` without building an XCUITest runner
-- [ ] **Real-Device Lightweight Swift HTTP Runner**: minimal `XCPointerEventPath` gesture & Accessibility tree daemon for physical iPhones
+- [x] **Black-Box Flight Recorder**: automatically harvests `.ips` crash reports, OSLog slices, and Diff PNGs into self-contained `postmortem.html` (base64-embedded PNGs) & `postmortem.md`
+- [x] **Zero-XCUITest Simulator Touch Injection**: embedded Xcode 27 / iOS 26+ `DTUHID` Swift helper (auto-compiled & cached once) for instant `tap` / `swipe` / `scroll`
+- [x] **Real-Device Lightweight Swift HTTP Runner**: zero-dependency (`Network.framework` + `XCPointerEventPath` + `AXClientSwizzler`) gesture & Accessibility daemon
 
 ---
 
