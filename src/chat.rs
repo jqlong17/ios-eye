@@ -22,8 +22,26 @@ pub fn run_probe_position(args: ChatProbeArgs) -> Result<()> {
         .with_context(|| format!("failed to create output dir {}", frames_dir.display()))?;
 
     if let Some(bundle) = &args.bundle {
-        device::launch_app(&args.target, bundle)?;
-        thread::sleep(Duration::from_millis(800));
+        if args.terminate_first {
+            device::terminate_app(&args.target, bundle);
+        }
+        let parsed_envs: Vec<(String, String)> = args
+            .envs
+            .iter()
+            .filter_map(|raw| {
+                let (k, v) = raw.split_once('=')?;
+                Some((k.trim().to_string(), v.trim().to_string()))
+            })
+            .collect();
+        device::launch_app(&args.target, bundle, &parsed_envs)?;
+        let wait_ms = if args.warmup_ms > 0 {
+            args.warmup_ms
+        } else {
+            800
+        };
+        thread::sleep(Duration::from_millis(wait_ms));
+    } else if args.warmup_ms > 0 {
+        thread::sleep(Duration::from_millis(args.warmup_ms));
     }
 
     // Optional concurrent OSLog capture

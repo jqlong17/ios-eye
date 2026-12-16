@@ -121,9 +121,24 @@ pub fn boot_simulator(target: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn launch_app(target: &str, bundle_id: &str) -> Result<()> {
-    let out = Command::new("xcrun")
-        .args(["simctl", "launch", target, bundle_id])
+pub fn terminate_app(target: &str, bundle_id: &str) {
+    let _ = Command::new("xcrun")
+        .args(["simctl", "terminate", target, bundle_id])
+        .output();
+}
+
+pub fn launch_app(target: &str, bundle_id: &str, envs: &[(String, String)]) -> Result<()> {
+    let mut cmd = Command::new("xcrun");
+    cmd.args(["simctl", "launch", target, bundle_id]);
+    for (k, v) in envs {
+        let key = if k.starts_with("SIMCTL_CHILD_") {
+            k.clone()
+        } else {
+            format!("SIMCTL_CHILD_{k}")
+        };
+        cmd.env(key, v);
+    }
+    let out = cmd
         .output()
         .context("failed to run `xcrun simctl launch`")?;
     if !out.status.success() {

@@ -28,15 +28,28 @@ pub fn run_perf_trace(args: PerfTraceArgs) -> Result<()> {
         let _ = fs::remove_dir_all(&trace_path);
     }
 
-    // Resolve target UDID if "booted"
-    let device_arg = if args.target == "booted" {
-        crate::device::list_simulators()?
-            .into_iter()
+    // Resolve target UDID and detect whether target is an iOS Simulator
+    let sims = crate::device::list_simulators().unwrap_or_default();
+    let (device_arg, is_simulator) = if args.target == "booted" {
+        let udid = sims
+            .iter()
             .find(|s| s.state == "Booted")
-            .map(|s| s.udid)
-            .ok_or_else(|| anyhow::anyhow!("no booted simulator found"))?
+            .map(|s| s.udid.clone())
+            .ok_or_else(|| anyhow::anyhow!("no booted simulator found"))?;
+        (udid, true)
     } else {
-        args.target.clone()
+        let is_sim = sims.iter().any(|s| s.udid == args.target);
+        (args.target.clone(), is_sim)
+    };
+
+    let template = if args.template.eq_ignore_ascii_case("auto") {
+        if is_simulator {
+            "Time Profiler".to_string()
+        } else {
+            "Animation Hitches".to_string()
+        }
+    } else {
+        args.template.clone()
     };
 
     // Launch (or locate running PID of) the target bundle on simulator
@@ -44,8 +57,8 @@ pub fn run_perf_trace(args: PerfTraceArgs) -> Result<()> {
 
     if !args.json {
         eprintln!(
-            "xcprobe perf trace: template=\"{}\" target={} pid={} duration={}s",
-            args.template, device_arg, pid, args.duration
+            "xcprobe perf trace: template=\"{}\" target={} (simulator={}) pid={} duration={}s",
+            template, device_arg, is_simulator, pid, args.duration
         );
     }
 
@@ -55,7 +68,7 @@ pub fn run_perf_trace(args: PerfTraceArgs) -> Result<()> {
             "xctrace",
             "record",
             "--template",
-            &args.template,
+            &template,
             "--device",
             &device_arg,
             "--attach",
@@ -117,7 +130,7 @@ pub fn run_perf_trace(args: PerfTraceArgs) -> Result<()> {
         tool: format!("xcprobe {}", env!("CARGO_PKG_VERSION")),
         target: device_arg,
         bundle: args.bundle,
-        template: args.template,
+        template,
         duration_secs: args.duration,
         trace_path: trace_path.display().to_string(),
         hitch_count,

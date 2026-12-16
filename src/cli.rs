@@ -138,6 +138,18 @@ pub struct ChatProbeArgs {
     #[arg(long)]
     pub bundle: Option<String>,
 
+    /// Terminate the app before launching (only used with --bundle)
+    #[arg(long)]
+    pub terminate_first: bool,
+
+    /// Environment variables passed to the launched app (KEY=VAL, repeatable; auto-prefixed with SIMCTL_CHILD_)
+    #[arg(long = "env")]
+    pub envs: Vec<String>,
+
+    /// Warmup delay in milliseconds after launch before sampling starts (skips splash screen)
+    #[arg(long, default_value_t = 0)]
+    pub warmup_ms: u64,
+
     /// Optional OSLog subsystem to capture concurrently (e.g. com.ruska.pobbot)
     #[arg(long)]
     pub subsystem: Option<String>,
@@ -218,8 +230,8 @@ pub struct PerfTraceArgs {
     #[arg(long)]
     pub bundle: String,
 
-    /// Instruments template name
-    #[arg(long, default_value = "Animation Hitches")]
+    /// Instruments template name ("auto" picks "Time Profiler" on Simulator, "Animation Hitches" on physical devices)
+    #[arg(long, default_value = "auto")]
     pub template: String,
 
     /// Recording duration in seconds
