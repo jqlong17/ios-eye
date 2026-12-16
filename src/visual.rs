@@ -39,14 +39,36 @@ pub struct VisualMetrics {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FrameDiffMetrics {
-    /// Fraction (0..1) of pixels in content viewport that changed significantly (ΔRGB > 18)
+    /// True when the raw RGB byte buffers are 100% identical (fast-path short-circuit)
+    pub exact_match: bool,
+    /// Perceptual precision used (0.0..1.0; e.g. 0.98 => OKLab Delta-E threshold 2.0)
+    pub perceptual_precision: f32,
+    /// Single-source-of-truth match percentage (0..100) for content viewport
+    pub match_percent: f32,
+    /// Fraction (0..1) of pixels in content viewport exceeding the perceptual Delta-E threshold
     pub content_diff_ratio: f32,
-    /// Fraction (0..1) of pixels in bottom half that changed significantly
+    /// Fraction (0..1) of pixels in bottom half exceeding the perceptual Delta-E threshold
     pub bottom_half_diff_ratio: f32,
+    /// Maximum observed OKLab Delta-E (0..100) across sampled content pixels
+    pub max_delta_e: f32,
     /// Whether the frame transitioned from a blank bottom to suddenly populated content
     pub blank_to_content_snap: bool,
     /// Whether the entire content viewport jumped abruptly in a single sample
     pub sudden_full_jump: bool,
+    /// Optional path to generated contrast-stretched highlight diff PNG
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_image: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StaticWaitResult {
+    pub settled: bool,
+    pub elapsed_ms: u64,
+    pub samples: usize,
+    pub last_diff_ratio: f32,
+    pub last_match_percent: f32,
+    pub exact_match: bool,
+    pub final_visual: Option<VisualMetrics>,
 }
 
 pub fn analyze_png_file(
@@ -171,12 +193,14 @@ pub fn analyze_rgb_image(
     }
 }
 
-pub fn diff_png_files(
+pub fn diff_png_files_perceptual(
     before_path: &Path,
     after_path: &Path,
     insets: ContentInsets,
     blank_threshold: f32,
     jump_threshold: f32,
+    perceptual_precision: f32,
+    diff_out: Option<&Path>,
 ) -> Result<FrameDiffMetrics> {
     let a = image::open(before_path)
         .with_context(|| format!("failed to open PNG: {}", before_path.display()))?
@@ -186,7 +210,20 @@ pub fn diff_png_files(
         .to_rgb8();
     let m_before = analyze_rgb_image(&a, insets, blank_threshold);
     let m_after = analyze_rgb_image(&b, insets, blank_threshold);
-    Ok(diff_rgb_images(&a, &b, &m_before, &m_after, insets, jump_threshold))
+    let mut metrics = diff_rgb_images_perceptual(
+        &a,
+        &b,
+        &m_before,
+        &m_after,
+        insets,
+        jump_threshold,
+        perceptual_precision,
+    );
+    if let Some(out_path) = diff_out {
+        write_contrast_diff_png(&a, &b, insets, perceptual_precision, out_path)?;
+        metrics.diff_image = Some(out_path.display().to_string());
+    }
+    Ok(metrics)
 }
 
 pub fn diff_rgb_images(
@@ -197,6 +234,38 @@ pub fn diff_rgb_images(
     insets: ContentInsets,
     jump_threshold: f32,
 ) -> FrameDiffMetrics {
+    diff_rgb_images_perceptual(a, b, m_before, m_after, insets, jump_threshold, 0.98)
+}
+
+/// Perceptual OKLab Delta-E comparison with fast-path exact-byte short-circuit.
+/// `perceptual_precision` in `0.0..=1.0` maps to `delta_threshold = (1.0 - precision) * 100.0`
+/// (e.g., `0.98` => Delta-E <= 2.0, matching human JND and filtering anti-aliasing jitter).
+pub fn diff_rgb_images_perceptual(
+    a: &image::RgbImage,
+    b: &image::RgbImage,
+    m_before: &VisualMetrics,
+    m_after: &VisualMetrics,
+    insets: ContentInsets,
+    jump_threshold: f32,
+    perceptual_precision: f32,
+) -> FrameDiffMetrics {
+    let precision = perceptual_precision.clamp(0.0, 1.0);
+    // Fast-path exact match short-circuit (mirrors swift-snapshot-testing memcmp fast path)
+    if a.dimensions() == b.dimensions() && a.as_raw() == b.as_raw() {
+        return FrameDiffMetrics {
+            exact_match: true,
+            perceptual_precision: precision,
+            match_percent: 100.0,
+            content_diff_ratio: 0.0,
+            bottom_half_diff_ratio: 0.0,
+            max_delta_e: 0.0,
+            blank_to_content_snap: false,
+            sudden_full_jump: false,
+            diff_image: None,
+        };
+    }
+
+    let delta_threshold = (1.0 - precision) * 100.0;
     let (wa, ha) = a.dimensions();
     let (wb, hb) = b.dimensions();
     let w = wa.min(wb);
@@ -211,15 +280,24 @@ pub fn diff_rgb_images(
     let mut changed: u64 = 0;
     let mut bottom_total: u64 = 0;
     let mut bottom_changed: u64 = 0;
+    let mut max_delta_e: f32 = 0.0;
 
     let mut y = y_start;
     while y < y_end {
         let in_bottom = y >= y_mid;
         let mut x = 0;
         while x < w {
-            let pa = a.get_pixel(x, y);
-            let pb = b.get_pixel(x, y);
-            let diff = !rgb_close(*pa, *pb, 10);
+            let pa = *a.get_pixel(x, y);
+            let pb = *b.get_pixel(x, y);
+            let diff = if pa == pb {
+                false
+            } else {
+                let de = oklab_delta_e(pa, pb);
+                if de > max_delta_e {
+                    max_delta_e = de;
+                }
+                de > delta_threshold
+            };
             total += 1;
             if diff {
                 changed += 1;
@@ -245,6 +323,7 @@ pub fn diff_rgb_images(
     } else {
         0.0
     };
+    let match_percent = ((1.0 - content_diff_ratio) * 100.0).clamp(0.0, 100.0);
 
     let was_blank = !m_before.flags.is_empty();
     let now_has_content = m_after.flags.is_empty() && m_after.ink_density > 0.08;
@@ -252,11 +331,243 @@ pub fn diff_rgb_images(
     let sudden_full_jump = content_diff_ratio >= jump_threshold;
 
     FrameDiffMetrics {
+        exact_match: false,
+        perceptual_precision: precision,
+        match_percent,
         content_diff_ratio,
         bottom_half_diff_ratio,
+        max_delta_e,
         blank_to_content_snap,
         sudden_full_jump,
+        diff_image: None,
     }
+}
+
+/// Generates a contrast-stretched perceptual diff PNG highlighting changed regions in vivid
+/// magenta/red over a dimmed copy of `after`, making subtle shifts immediately visible.
+pub fn write_contrast_diff_png(
+    a: &image::RgbImage,
+    b: &image::RgbImage,
+    insets: ContentInsets,
+    perceptual_precision: f32,
+    out_path: &Path,
+) -> Result<()> {
+    let (wa, ha) = a.dimensions();
+    let (wb, hb) = b.dimensions();
+    let w = wa.min(wb);
+    let h = ha.min(hb);
+    let y_start = ((h as f32) * insets.top_ratio) as u32;
+    let y_end = ((h as f32) * (1.0 - insets.bottom_ratio))
+        .max((y_start + 2) as f32)
+        .min(h as f32) as u32;
+    let delta_threshold = (1.0 - perceptual_precision.clamp(0.0, 1.0)) * 100.0;
+
+    let mut deltas = vec![0.0_f32; (w as usize) * (h as usize)];
+    let mut max_de: f32 = 0.0;
+    for y in y_start..y_end {
+        let row_off = (y as usize) * (w as usize);
+        for x in 0..w {
+            let pa = *a.get_pixel(x, y);
+            let pb = *b.get_pixel(x, y);
+            if pa != pb {
+                let de = oklab_delta_e(pa, pb);
+                if de > delta_threshold {
+                    deltas[row_off + (x as usize)] = de;
+                    if de > max_de {
+                        max_de = de;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out = image::RgbImage::new(w, h);
+    let scale = if max_de > 0.0 { 1.0 / max_de } else { 0.0 };
+    for y in 0..h {
+        let row_off = (y as usize) * (w as usize);
+        let in_viewport = y >= y_start && y < y_end;
+        for x in 0..w {
+            let pb = *b.get_pixel(x, y);
+            if !in_viewport {
+                // Dim excluded top/bottom chrome slightly to emphasize inspected viewport
+                out.put_pixel(
+                    x,
+                    y,
+                    Rgb([
+                        (u16::from(pb[0]) * 6 / 10) as u8,
+                        (u16::from(pb[1]) * 6 / 10) as u8,
+                        (u16::from(pb[2]) * 6 / 10) as u8,
+                    ]),
+                );
+                continue;
+            }
+            let de = deltas[row_off + (x as usize)];
+            if de > 0.0 {
+                // Contrast-stretched alpha in [0.45, 1.0] so even small perceptual changes stand out
+                let norm = (de * scale).clamp(0.0, 1.0);
+                let alpha = 0.45 + 0.55 * norm;
+                let r = (255.0 * alpha + f32::from(pb[0]) * (1.0 - alpha)) as u8;
+                let g = (30.0 * alpha + f32::from(pb[1]) * (1.0 - alpha)) as u8;
+                let b_ch = (120.0 * alpha + f32::from(pb[2]) * (1.0 - alpha)) as u8;
+                out.put_pixel(x, y, Rgb([r, g, b_ch]));
+            } else {
+                // Softly dim unchanged viewport pixels
+                out.put_pixel(
+                    x,
+                    y,
+                    Rgb([
+                        (u16::from(pb[0]) * 8 / 10) as u8,
+                        (u16::from(pb[1]) * 8 / 10) as u8,
+                        (u16::from(pb[2]) * 8 / 10) as u8,
+                    ]),
+                );
+            }
+        }
+    }
+
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    out.save(out_path)
+        .with_context(|| format!("failed to write diff PNG: {}", out_path.display()))?;
+    Ok(())
+}
+
+/// Polls consecutive screenshots until `stable_frames` consecutive pairs satisfy
+/// `exact_match || content_diff_ratio <= max_diff` (Maestro-inspired anti-flakiness wait).
+pub fn wait_until_static(
+    target: &str,
+    insets: ContentInsets,
+    timeout_ms: u64,
+    interval_ms: u64,
+    max_diff: f32,
+    perceptual_precision: f32,
+    stable_frames: usize,
+    require_non_blank: bool,
+) -> Result<(StaticWaitResult, Option<image::RgbImage>)> {
+    let required_stable = stable_frames.max(1);
+    let start = std::time::Instant::now();
+    let tmp = std::env::temp_dir().join(format!(
+        "xcprobe-static-wait-{}.png",
+        std::process::id()
+    ));
+
+    let mut samples: usize = 0;
+    let mut consecutive_static: usize = 0;
+    let mut prev_img: Option<image::RgbImage> = None;
+    let mut prev_metrics: Option<VisualMetrics> = None;
+    let mut last_diff_ratio: f32 = 1.0;
+    let mut last_match_percent: f32 = 0.0;
+    let mut last_exact = false;
+
+    while start.elapsed().as_millis() < u128::from(timeout_ms) {
+        crate::device::capture_screenshot(target, &tmp)?;
+        let curr = image::open(&tmp)
+            .with_context(|| format!("failed to decode screenshot {}", tmp.display()))?
+            .to_rgb8();
+        let curr_m = analyze_rgb_image(&curr, insets, 0.92);
+        samples += 1;
+
+        if let (Some(prev), Some(pm)) = (&prev_img, &prev_metrics) {
+            let d = diff_rgb_images_perceptual(
+                prev,
+                &curr,
+                pm,
+                &curr_m,
+                insets,
+                0.65,
+                perceptual_precision,
+            );
+            last_diff_ratio = d.content_diff_ratio;
+            last_match_percent = d.match_percent;
+            last_exact = d.exact_match;
+
+            let non_blank_ok = !require_non_blank || curr_m.flags.is_empty();
+            if (d.exact_match || d.content_diff_ratio <= max_diff) && non_blank_ok {
+                consecutive_static += 1;
+                if consecutive_static >= required_stable {
+                    let _ = std::fs::remove_file(&tmp);
+                    return Ok((
+                        StaticWaitResult {
+                            settled: true,
+                            elapsed_ms: start.elapsed().as_millis() as u64,
+                            samples,
+                            last_diff_ratio,
+                            last_match_percent,
+                            exact_match: last_exact,
+                            final_visual: Some(curr_m),
+                        },
+                        Some(curr),
+                    ));
+                }
+            } else {
+                consecutive_static = 0;
+            }
+        }
+
+        prev_img = Some(curr);
+        prev_metrics = Some(curr_m);
+        if start.elapsed().as_millis() < u128::from(timeout_ms) {
+            std::thread::sleep(std::time::Duration::from_millis(interval_ms));
+        }
+    }
+
+    let _ = std::fs::remove_file(&tmp);
+    Ok((
+        StaticWaitResult {
+            settled: false,
+            elapsed_ms: start.elapsed().as_millis() as u64,
+            samples,
+            last_diff_ratio,
+            last_match_percent,
+            exact_match: last_exact,
+            final_visual: prev_metrics,
+        },
+        prev_img,
+    ))
+}
+
+/// Computes perceptual color distance in OKLab space, scaled to 0..100
+/// (analogous to CIE Lab Delta-E where <= 2.0 is below human JND).
+#[inline]
+pub fn oklab_delta_e(a: Rgb<u8>, b: Rgb<u8>) -> f32 {
+    if a == b {
+        return 0.0;
+    }
+    let (l1, a1, b1) = rgb_to_oklab(a);
+    let (l2, a2, b2) = rgb_to_oklab(b);
+    let dl = l1 - l2;
+    let da = a1 - a2;
+    let db = b1 - b2;
+    ((dl * dl + da * da + db * db).sqrt() * 100.0).min(100.0)
+}
+
+#[inline]
+fn srgb_to_linear(c: u8) -> f32 {
+    let v = f32::from(c) / 255.0;
+    if v <= 0.04045 {
+        v / 12.92
+    } else {
+        ((v + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn rgb_to_oklab(rgb: Rgb<u8>) -> (f32, f32, f32) {
+    let r = srgb_to_linear(rgb[0]);
+    let g = srgb_to_linear(rgb[1]);
+    let b = srgb_to_linear(rgb[2]);
+
+    let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+    let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+    let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+
+    let big_l = 0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s;
+    let big_a = 1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s;
+    let big_b = 0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s;
+    (big_l, big_a, big_b)
 }
 
 #[inline]
@@ -341,5 +652,45 @@ mod tests {
         let ma = analyze_rgb_image(&populated, insets, 0.92);
         let diff = diff_rgb_images(&blank, &populated, &mb, &ma, insets, 0.65);
         assert!(diff.blank_to_content_snap);
+        assert!(!diff.exact_match);
+        assert!(diff.max_delta_e > 2.0);
+    }
+
+    #[test]
+    fn perceptual_diff_ignores_subpixel_jitter_and_fast_paths_exact_match() {
+        let a = solid_img(100, 200, Rgb([242, 242, 238]));
+        let b_exact = a.clone();
+        let insets = ContentInsets::clamped(0.14, 0.14);
+        let ma = analyze_rgb_image(&a, insets, 0.92);
+
+        let exact = diff_rgb_images_perceptual(&a, &b_exact, &ma, &ma, insets, 0.65, 0.98);
+        assert!(exact.exact_match);
+        assert_eq!(exact.match_percent, 100.0);
+
+        // 1-2 RGB step jitter should be below Delta-E 2.0 (perceptual_precision 0.98)
+        let b_jitter = solid_img(100, 200, Rgb([241, 242, 239]));
+        let mj = analyze_rgb_image(&b_jitter, insets, 0.92);
+        let jitter = diff_rgb_images_perceptual(&a, &b_jitter, &ma, &mj, insets, 0.65, 0.98);
+        assert!(!jitter.exact_match);
+        assert_eq!(jitter.content_diff_ratio, 0.0);
+        assert_eq!(jitter.match_percent, 100.0);
+
+        // Real color shift (card vs dark text) must exceed Delta-E 2.0
+        assert!(oklab_delta_e(Rgb([255, 255, 255]), Rgb([30, 30, 30])) > 50.0);
+    }
+
+    #[test]
+    fn writes_contrast_diff_png() {
+        let a = solid_img(80, 120, Rgb([242, 242, 238]));
+        let mut b = a.clone();
+        for y in 40..70 {
+            for x in 20..60 {
+                b.put_pixel(x, y, Rgb([20, 20, 20]));
+            }
+        }
+        let out = std::env::temp_dir().join("xcprobe-test-diff.png");
+        write_contrast_diff_png(&a, &b, ContentInsets::clamped(0.1, 0.1), 0.98, &out).unwrap();
+        assert!(out.exists());
+        let _ = std::fs::remove_file(out);
     }
 }

@@ -1,5 +1,9 @@
 use crate::device;
-use crate::visual::{ContentInsets, VisualMetrics, analyze_rgb_image, diff_rgb_images};
+use crate::oracle_vlm::{self, VlmProvider, VlmVerdict};
+use crate::visual::{
+    ContentInsets, VisualMetrics, analyze_rgb_image, diff_rgb_images_perceptual, wait_until_static,
+    write_contrast_diff_png,
+};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
@@ -46,12 +50,21 @@ fn default_bottom_inset() -> f32 {
 pub enum ScenarioStep {
     /// Wait fixed milliseconds
     Wait { ms: u64 },
-    /// Wait until consecutive frames stabilize (diff < threshold) or timeout
+    /// Wait until consecutive frames stabilize (perceptual OKLab diff <= max_diff) or timeout
+    #[serde(alias = "wait_until_static")]
     WaitSettled {
         #[serde(default = "default_settle_timeout")]
         timeout_ms: u64,
+        #[serde(default = "default_settle_interval")]
+        interval_ms: u64,
         #[serde(default = "default_settle_diff")]
         max_diff: f32,
+        #[serde(default = "default_perceptual_precision")]
+        perceptual_precision: f32,
+        #[serde(default = "default_stable_frames")]
+        stable_frames: usize,
+        #[serde(default = "default_true")]
+        require_non_blank: bool,
     },
     /// Simulated user gesture (emitted to XCUITest driver queue when --driver-out is set,
     /// or executed via macOS Simulator touch helper)
@@ -73,8 +86,17 @@ pub enum ScenarioStep {
 fn default_settle_timeout() -> u64 {
     5000
 }
+fn default_settle_interval() -> u64 {
+    300
+}
 fn default_settle_diff() -> f32 {
-    0.03
+    0.01
+}
+fn default_perceptual_precision() -> f32 {
+    0.98
+}
+fn default_stable_frames() -> usize {
+    2
 }
 fn default_repeat() -> usize {
     1
@@ -112,6 +134,15 @@ pub struct TerminalAssertion {
     /// Assert via OSLog `xcprobe.anchor` that last message did NOT snap to top of bubble after scroll
     #[serde(default)]
     pub no_snap_to_bubble_top: bool,
+    /// Perceptual precision for frame diff (0.0..1.0; default 0.98 => OKLab Delta-E <= 2.0)
+    #[serde(default = "default_perceptual_precision")]
+    pub perceptual_precision: f32,
+    /// Optional natural-language VLM semantic assertion (Midscene-style Glass-Truth oracle)
+    #[serde(default)]
+    pub ai_assert: Option<String>,
+    /// Optional VLM general visual defect patrol (Maestro-style assertNoDefectsWithAI)
+    #[serde(default)]
+    pub ai_no_defects: bool,
 }
 
 fn default_true() -> bool {
@@ -182,8 +213,12 @@ pub struct StepResult {
     pub passed: bool,
     pub failures: Vec<String>,
     pub screenshot: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_image: Option<String>,
     pub visual: Option<VisualMetrics>,
     pub anchor: Option<AnchorTelemetry>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vlm: Option<VlmVerdict>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -339,50 +374,58 @@ pub fn run_scenario_file(
                     passed: true,
                     failures: vec![],
                     screenshot: None,
+                    diff_image: None,
                     visual: None,
                     anchor: None,
+                    vlm: None,
                 });
             }
             ScenarioStep::WaitSettled {
                 timeout_ms,
+                interval_ms,
                 max_diff,
+                perceptual_precision,
+                stable_frames,
+                require_non_blank,
             } => {
-                let settle_start = Instant::now();
-                let mut settled = false;
-                let mut last_frame: Option<image::RgbImage> = None;
-                while settle_start.elapsed().as_millis() < u128::from(*timeout_ms) {
-                    let tmp = out_dir.join("frames/_settle_tmp.png");
-                    device::capture_screenshot(&spec.target, &tmp)?;
-                    let curr = image::open(&tmp)?.to_rgb8();
-                    let curr_m = analyze_rgb_image(&curr, insets, 0.92);
-                    if let Some(prev) = &last_frame {
-                        let prev_m = analyze_rgb_image(prev, insets, 0.92);
-                        let d = diff_rgb_images(prev, &curr, &prev_m, &curr_m, insets, 0.65);
-                        if d.content_diff_ratio <= *max_diff && curr_m.flags.is_empty() {
-                            settled = true;
-                            prev_img = Some(curr);
-                            prev_metrics = Some(curr_m);
-                            break;
-                        }
-                    }
-                    last_frame = Some(curr);
-                    thread::sleep(Duration::from_millis(450));
+                let (wait_res, last_img) = wait_until_static(
+                    &spec.target,
+                    insets,
+                    *timeout_ms,
+                    *interval_ms,
+                    *max_diff,
+                    *perceptual_precision,
+                    *stable_frames,
+                    *require_non_blank,
+                )?;
+                if let Some(img) = last_img {
+                    prev_img = Some(img);
                 }
-                let _ = fs::remove_file(out_dir.join("frames/_settle_tmp.png"));
+                if let Some(vm) = &wait_res.final_visual {
+                    prev_metrics = Some(vm.clone());
+                }
                 results.push(StepResult {
                     step_index: step_num,
                     kind: "wait_settled".to_string(),
-                    label: format!("wait_settled (timeout={timeout_ms}ms)"),
+                    label: format!(
+                        "wait_settled (samples={}, match={:.1}%)",
+                        wait_res.samples, wait_res.last_match_percent
+                    ),
                     elapsed_ms: start.elapsed().as_millis() as u64,
-                    passed: settled,
-                    failures: if settled {
+                    passed: wait_res.settled,
+                    failures: if wait_res.settled {
                         vec![]
                     } else {
-                        vec![format!("screen did not settle within {timeout_ms}ms")]
+                        vec![format!(
+                            "screen did not settle within {timeout_ms}ms (last_diff={:.2}%)",
+                            wait_res.last_diff_ratio * 100.0
+                        )]
                     },
                     screenshot: None,
-                    visual: prev_metrics.clone(),
+                    diff_image: None,
+                    visual: wait_res.final_visual,
                     anchor: None,
+                    vlm: None,
                 });
             }
             ScenarioStep::Gesture {
@@ -409,8 +452,10 @@ pub fn run_scenario_file(
                     passed: true,
                     failures: vec![],
                     screenshot: None,
+                    diff_image: None,
                     visual: None,
                     anchor: None,
+                    vlm: None,
                 });
             }
             ScenarioStep::AssertTerminal(assertion) => {
@@ -422,19 +467,79 @@ pub fn run_scenario_file(
                 let metrics = analyze_rgb_image(&img, insets, assertion.blank_threshold);
                 let diff_ratio = if let (Some(p_img), Some(p_met)) = (&prev_img, &prev_metrics) {
                     Some(
-                        diff_rgb_images(p_img, &img, p_met, &metrics, insets, 0.65)
-                            .content_diff_ratio,
+                        diff_rgb_images_perceptual(
+                            p_img,
+                            &img,
+                            p_met,
+                            &metrics,
+                            insets,
+                            0.65,
+                            assertion.perceptual_precision,
+                        )
+                        .content_diff_ratio,
                     )
                 } else {
                     None
                 };
                 let anchor_snap = latest_anchor.lock().ok().and_then(|g| g.clone());
-                let failures = evaluate_terminal_assertion(
+                let mut failures = evaluate_terminal_assertion(
                     assertion,
                     &metrics,
                     diff_ratio,
                     anchor_snap.as_ref(),
                 );
+
+                // If frame diff exceeded limit, automatically emit a contrast-stretched diff PNG
+                let mut diff_image = None;
+                if let (Some(limit), Some(actual), Some(p_img)) =
+                    (assertion.max_diff_from_prev, diff_ratio, &prev_img)
+                    && actual > limit
+                {
+                    let diff_rel = format!("frames/diff_{shot_seq:03}.png");
+                    let diff_abs = out_dir.join(&diff_rel);
+                    if write_contrast_diff_png(
+                        p_img,
+                        &img,
+                        insets,
+                        assertion.perceptual_precision,
+                        &diff_abs,
+                    )
+                    .is_ok()
+                    {
+                        diff_image = Some(diff_rel);
+                    }
+                }
+
+                // Optional VLM semantic oracle (Midscene ai_assert / Maestro ai_no_defects)
+                let mut vlm_verdict: Option<VlmVerdict> = None;
+                if assertion.ai_assert.is_some() || assertion.ai_no_defects {
+                    match VlmProvider::resolve(None, None) {
+                        Ok(provider) => {
+                            let res = if let Some(prompt) = &assertion.ai_assert {
+                                oracle_vlm::ai_assert(&abs, prompt, &provider)
+                            } else {
+                                oracle_vlm::ai_no_defects(&abs, &provider)
+                            };
+                            match res {
+                                Ok(v) => {
+                                    if !v.pass {
+                                        for d in &v.defects {
+                                            failures.push(format!("VLM_DEFECT: {d}"));
+                                        }
+                                    }
+                                    vlm_verdict = Some(v);
+                                }
+                                Err(err) => {
+                                    failures.push(format!("VLM_ERROR: {err}"));
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            failures.push(format!("VLM_NOT_CONFIGURED: {err}"));
+                        }
+                    }
+                }
+
                 let passed = failures.is_empty();
                 results.push(StepResult {
                     step_index: step_num,
@@ -447,8 +552,10 @@ pub fn run_scenario_file(
                     passed,
                     failures,
                     screenshot: Some(rel),
+                    diff_image,
                     visual: Some(metrics.clone()),
                     anchor: anchor_snap,
+                    vlm: vlm_verdict,
                 });
                 prev_img = Some(img);
                 prev_metrics = Some(metrics);
@@ -604,6 +711,9 @@ mod tests {
             max_diff_from_prev: Some(0.35),
             max_dist_from_bottom_pt: Some(40.0),
             no_snap_to_bubble_top: true,
+            perceptual_precision: 0.98,
+            ai_assert: None,
+            ai_no_defects: false,
         };
         let failures = evaluate_terminal_assertion(&assertion, &visual, Some(0.82), Some(&anchor));
         assert!(failures.iter().any(|f| f.contains("SNAPPED_TO_LAST_BUBBLE_TOP")));
@@ -635,6 +745,9 @@ mod tests {
             max_diff_from_prev: Some(0.35),
             max_dist_from_bottom_pt: Some(40.0),
             no_snap_to_bubble_top: true,
+            perceptual_precision: 0.98,
+            ai_assert: None,
+            ai_no_defects: false,
         };
         let failures = evaluate_terminal_assertion(&assertion, &visual, Some(0.08), Some(&anchor));
         assert!(failures.is_empty(), "expected pass, got {:?}", failures);

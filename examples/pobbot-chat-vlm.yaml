@@ -1,0 +1,37 @@
+name: "PobBot 40-Message Chat Terminal + VLM Semantic Oracle"
+target: booted
+bundle: com.ruska.pobbot.dev
+subsystem: com.ruska.pobbot
+terminate_first: true
+env:
+  POB_V3_SCREEN: chat
+top_inset: 0.14
+bottom_inset: 0.14
+
+steps:
+  - action: wait_until_static
+    timeout_ms: 8000
+    interval_ms: 300
+    max_diff: 0.005
+    perceptual_precision: 0.98
+    stable_frames: 2
+
+  - action: assert_terminal
+    label: "冷启动进长会话终态：像素 + 锚点 + VLM 语义三合一断言"
+    not_blank_bottom: true
+    not_blank_full: true
+    perceptual_precision: 0.98
+    max_dist_from_bottom_pt: 40.0
+    no_snap_to_bubble_top: true
+    ai_assert: "聊天界面底部最后一条消息气泡完整可见，上方无大面积意外空白，底部输入框正常显示，无文字截断或重叠"
+
+  - action: wait
+    ms: 600
+
+  - action: assert_terminal
+    label: "静置 600ms 后通用视觉缺陷巡检（ai_no_defects）"
+    not_blank_bottom: true
+    not_blank_full: true
+    max_diff_from_prev: 0.01
+    perceptual_precision: 0.98
+    ai_no_defects: true

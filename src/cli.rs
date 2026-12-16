@@ -73,8 +73,17 @@ pub enum VisualCommand {
     /// Capture current screen (or analyze a PNG file) for blank-screen / clipping anomalies
     Check(VisualCheckArgs),
 
-    /// Compare two PNG screenshots to detect full-screen jump or blank-to-content snap
+    /// Compare two PNG screenshots with OKLab perceptual Delta-E & optional highlight diff PNG
     Diff(VisualDiffArgs),
+
+    /// Wait until consecutive simulator frames stabilize (anti-flakiness terminal settle gate)
+    WaitStatic(VisualWaitStaticArgs),
+
+    /// Semantic VLM visual assertion on a screenshot (Midscene-style Glass-Truth oracle)
+    AiAssert(VisualAiAssertArgs),
+
+    /// General VLM visual defect patrol (blank areas, clipped text, frozen spinners)
+    AiNoDefects(VisualAiNoDefectsArgs),
 }
 
 #[derive(Args, Debug)]
@@ -116,9 +125,96 @@ pub struct VisualDiffArgs {
     /// Bottom chrome inset ratio
     #[arg(long, default_value_t = 0.14)]
     pub bottom_inset: f32,
+    /// Perceptual precision (0.0..1.0; 0.98 => OKLab Delta-E <= 2.0, filters anti-aliasing)
+    #[arg(long, default_value_t = 0.98)]
+    pub perceptual_precision: f32,
+    /// Optional output path for contrast-stretched highlight diff PNG
+    #[arg(long)]
+    pub diff_out: Option<PathBuf>,
     /// Output as JSON
     #[arg(long)]
     pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct VisualWaitStaticArgs {
+    /// Target simulator UDID or "booted"
+    #[arg(long, default_value = "booted")]
+    pub target: String,
+    /// Maximum time to wait in milliseconds
+    #[arg(long, default_value_t = 5000)]
+    pub timeout_ms: u64,
+    /// Polling interval in milliseconds
+    #[arg(long, default_value_t = 300)]
+    pub interval_ms: u64,
+    /// Maximum allowed perceptual pixel diff ratio (0.0..1.0)
+    #[arg(long, default_value_t = 0.005)]
+    pub max_diff: f32,
+    /// Perceptual precision (0.0..1.0; default 0.98)
+    #[arg(long, default_value_t = 0.98)]
+    pub perceptual_precision: f32,
+    /// Number of consecutive static pairs required to consider settled
+    #[arg(long, default_value_t = 2)]
+    pub stable_frames: usize,
+    /// Also require no blank-screen flags before settling
+    #[arg(long, default_value_t = true)]
+    pub require_non_blank: bool,
+    /// Top chrome inset ratio
+    #[arg(long, default_value_t = 0.14)]
+    pub top_inset: f32,
+    /// Bottom chrome inset ratio
+    #[arg(long, default_value_t = 0.14)]
+    pub bottom_inset: f32,
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct VisualAiAssertArgs {
+    /// Natural-language terminal UI assertion to evaluate against the pixels
+    #[arg(long)]
+    pub prompt: String,
+    /// Evaluate an existing PNG file instead of capturing from a device
+    #[arg(long)]
+    pub file: Option<PathBuf>,
+    /// Target simulator UDID or "booted" (ignored if --file is provided)
+    #[arg(long, default_value = "booted")]
+    pub target: String,
+    /// Override VLM model name (or set XCPROBE_VLM_MODEL)
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Override OpenAI-compatible VLM endpoint (or set XCPROBE_VLM_API_URL)
+    #[arg(long)]
+    pub endpoint: Option<String>,
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+    /// Exit non-zero when the assertion fails
+    #[arg(long)]
+    pub fail_on_error: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct VisualAiNoDefectsArgs {
+    /// Evaluate an existing PNG file instead of capturing from a device
+    #[arg(long)]
+    pub file: Option<PathBuf>,
+    /// Target simulator UDID or "booted" (ignored if --file is provided)
+    #[arg(long, default_value = "booted")]
+    pub target: String,
+    /// Override VLM model name (or set XCPROBE_VLM_MODEL)
+    #[arg(long)]
+    pub model: Option<String>,
+    /// Override OpenAI-compatible VLM endpoint (or set XCPROBE_VLM_API_URL)
+    #[arg(long)]
+    pub endpoint: Option<String>,
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+    /// Exit non-zero when visual defects are detected
+    #[arg(long)]
+    pub fail_on_error: bool,
 }
 
 #[derive(Subcommand, Debug)]

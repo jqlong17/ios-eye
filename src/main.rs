@@ -2,6 +2,7 @@ mod chat;
 mod cli;
 mod device;
 mod doctor;
+mod oracle_vlm;
 mod perf;
 mod report;
 mod scenario;
@@ -62,17 +63,129 @@ fn main() -> Result<()> {
             }
             VisualCommand::Diff(args) => {
                 let insets = ContentInsets::clamped(args.top_inset, args.bottom_inset);
-                let diff = visual::diff_png_files(&args.before, &args.after, insets, 0.92, 0.65)?;
+                let diff = visual::diff_png_files_perceptual(
+                    &args.before,
+                    &args.after,
+                    insets,
+                    0.92,
+                    0.65,
+                    args.perceptual_precision,
+                    args.diff_out.as_deref(),
+                )?;
                 if args.json {
                     println!("{}", serde_json::to_string_pretty(&diff)?);
                 } else {
                     println!(
-                        "content_diff={:.1}% · bottom_diff={:.1}% · blank_to_content_snap={} · sudden_full_jump={}",
+                        "match={:.2}% (exact={}) · content_diff={:.2}% · bottom_diff={:.2}% · max_delta_e={:.2} · blank_to_content_snap={} · sudden_full_jump={}",
+                        diff.match_percent,
+                        diff.exact_match,
                         diff.content_diff_ratio * 100.0,
                         diff.bottom_half_diff_ratio * 100.0,
+                        diff.max_delta_e,
                         diff.blank_to_content_snap,
                         diff.sudden_full_jump
                     );
+                    if let Some(p) = &diff.diff_image {
+                        println!("  Diff PNG: {p}");
+                    }
+                }
+                Ok(())
+            }
+            VisualCommand::WaitStatic(args) => {
+                let insets = ContentInsets::clamped(args.top_inset, args.bottom_inset);
+                let (res, _) = visual::wait_until_static(
+                    &args.target,
+                    insets,
+                    args.timeout_ms,
+                    args.interval_ms,
+                    args.max_diff,
+                    args.perceptual_precision,
+                    args.stable_frames,
+                    args.require_non_blank,
+                )?;
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&res)?);
+                } else {
+                    let tag = if res.settled { "SETTLED" } else { "TIMEOUT" };
+                    println!(
+                        "[{tag}] elapsed={}ms · samples={} · match={:.2}% (exact={})",
+                        res.elapsed_ms, res.samples, res.last_match_percent, res.exact_match
+                    );
+                }
+                if !res.settled {
+                    anyhow::bail!("screen did not settle within {}ms", args.timeout_ms);
+                }
+                Ok(())
+            }
+            VisualCommand::AiAssert(args) => {
+                let provider = oracle_vlm::VlmProvider::resolve(
+                    args.model.as_deref(),
+                    args.endpoint.as_deref(),
+                )?;
+                let temp_path: Option<PathBuf>;
+                let path = if let Some(f) = args.file {
+                    temp_path = None;
+                    f
+                } else {
+                    let p = std::env::temp_dir().join("xcprobe-ai-assert.png");
+                    device::capture_screenshot(&args.target, &p)?;
+                    temp_path = Some(p.clone());
+                    p
+                };
+                let verdict = oracle_vlm::ai_assert(&path, &args.prompt, &provider)?;
+                if let Some(p) = temp_path {
+                    let _ = std::fs::remove_file(p);
+                }
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&verdict)?);
+                } else {
+                    let tag = if verdict.pass { "PASS" } else { "FAIL" };
+                    println!(
+                        "[{tag}] ({}/{}) loading={} · {}",
+                        verdict.provider, verdict.model, verdict.loading, verdict.observation
+                    );
+                    for d in &verdict.defects {
+                        println!("  -> {d}");
+                    }
+                }
+                if args.fail_on_error && !verdict.pass {
+                    anyhow::bail!("VLM assertion failed");
+                }
+                Ok(())
+            }
+            VisualCommand::AiNoDefects(args) => {
+                let provider = oracle_vlm::VlmProvider::resolve(
+                    args.model.as_deref(),
+                    args.endpoint.as_deref(),
+                )?;
+                let temp_path: Option<PathBuf>;
+                let path = if let Some(f) = args.file {
+                    temp_path = None;
+                    f
+                } else {
+                    let p = std::env::temp_dir().join("xcprobe-ai-defects.png");
+                    device::capture_screenshot(&args.target, &p)?;
+                    temp_path = Some(p.clone());
+                    p
+                };
+                let verdict = oracle_vlm::ai_no_defects(&path, &provider)?;
+                if let Some(p) = temp_path {
+                    let _ = std::fs::remove_file(p);
+                }
+                if args.json {
+                    println!("{}", serde_json::to_string_pretty(&verdict)?);
+                } else {
+                    let tag = if verdict.pass { "PASS" } else { "FAIL" };
+                    println!(
+                        "[{tag}] ({}/{}) loading={} · {}",
+                        verdict.provider, verdict.model, verdict.loading, verdict.observation
+                    );
+                    for d in &verdict.defects {
+                        println!("  -> {d}");
+                    }
+                }
+                if args.fail_on_error && !verdict.pass {
+                    anyhow::bail!("VLM detected visual defect(s)");
                 }
                 Ok(())
             }
