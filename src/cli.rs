@@ -1,0 +1,212 @@
+use clap::{Args, Parser, Subcommand, ValueEnum};
+use std::path::PathBuf;
+
+/// xcprobe — AI-native iOS UI positioning, visual anomaly, and performance testing CLI.
+#[derive(Parser, Debug)]
+#[command(
+    name = "xcprobe",
+    version,
+    about = "AI-native iOS UI positioning, visual anomaly, and performance testing CLI",
+    long_about = None
+)]
+pub struct Cli {
+    #[command(subcommand)]
+    pub command: Commands,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum Commands {
+    /// Inspect local Xcode / simctl / devicectl / xctrace readiness
+    Doctor,
+
+    /// Manage and inspect iOS Simulators and physical devices
+    Device {
+        #[command(subcommand)]
+        action: DeviceCommand,
+    },
+
+    /// Visual ground-truth inspection (blank-screen detection & frame diff)
+    Visual {
+        #[command(subcommand)]
+        action: VisualCommand,
+    },
+
+    /// Chat UI positioning, scroll-jump, and post-stream blanking tests
+    Chat {
+        #[command(subcommand)]
+        action: ChatCommand,
+    },
+
+    /// Hardware performance tracing via xctrace (Animation Hitches / Memory)
+    Perf {
+        #[command(subcommand)]
+        action: PerfCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DeviceCommand {
+    /// List available iOS Simulators (booted first) and connected physical devices
+    List {
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Boot an iOS Simulator by UDID or name
+    Boot {
+        /// Simulator UDID or exact device name (e.g. "iPhone 16 Pro")
+        target: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum VisualCommand {
+    /// Capture current screen (or analyze a PNG file) for blank-screen / clipping anomalies
+    Check(VisualCheckArgs),
+
+    /// Compare two PNG screenshots to detect full-screen jump or blank-to-content snap
+    Diff(VisualDiffArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct VisualCheckArgs {
+    /// Analyze an existing PNG file instead of capturing from a device
+    #[arg(long)]
+    pub file: Option<PathBuf>,
+
+    /// Target simulator UDID or "booted" (ignored if --file is provided)
+    #[arg(long, default_value = "booted")]
+    pub target: String,
+
+    /// Top chrome inset ratio to ignore (status bar + nav bar), 0.0..0.4
+    #[arg(long, default_value_t = 0.14)]
+    pub top_inset: f32,
+
+    /// Bottom chrome inset ratio to ignore (composer + home indicator), 0.0..0.4
+    #[arg(long, default_value_t = 0.14)]
+    pub bottom_inset: f32,
+
+    /// Threshold (0.0..1.0) above which the bottom half of content is flagged as BLANK_AT_BOTTOM
+    #[arg(long, default_value_t = 0.92)]
+    pub blank_threshold: f32,
+
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct VisualDiffArgs {
+    /// Earlier PNG frame
+    pub before: PathBuf,
+    /// Later PNG frame
+    pub after: PathBuf,
+    /// Top chrome inset ratio
+    #[arg(long, default_value_t = 0.14)]
+    pub top_inset: f32,
+    /// Bottom chrome inset ratio
+    #[arg(long, default_value_t = 0.14)]
+    pub bottom_inset: f32,
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum ChatCommand {
+    /// Continuously probe a live chat screen for blanking, post-stream jumps, and scroll instability
+    ProbePosition(ChatProbeArgs),
+
+    /// Stream filtered OSLog lines from a booted simulator (e.g. ChatPerf telemetry)
+    WatchLog(ChatWatchLogArgs),
+}
+
+#[derive(ValueEnum, Clone, Debug, PartialEq, Eq)]
+pub enum ReportFormat {
+    Json,
+    Html,
+    Both,
+}
+
+#[derive(Args, Debug)]
+pub struct ChatProbeArgs {
+    /// Target simulator UDID or "booted"
+    #[arg(long, default_value = "booted")]
+    pub target: String,
+
+    /// Optional bundle ID to launch before probing
+    #[arg(long)]
+    pub bundle: Option<String>,
+
+    /// Optional OSLog subsystem to capture concurrently (e.g. com.ruska.pobbot)
+    #[arg(long)]
+    pub subsystem: Option<String>,
+
+    /// Total probe duration in seconds
+    #[arg(long, default_value_t = 15)]
+    pub duration: u64,
+
+    /// Sampling interval in milliseconds
+    #[arg(long, default_value_t = 500)]
+    pub interval_ms: u64,
+
+    /// Top chrome inset ratio (status bar + nav bar)
+    #[arg(long, default_value_t = 0.14)]
+    pub top_inset: f32,
+
+    /// Bottom chrome inset ratio (composer + home indicator)
+    #[arg(long, default_value_t = 0.14)]
+    pub bottom_inset: f32,
+
+    /// Uniform background ratio threshold to flag BLANK_AT_BOTTOM
+    #[arg(long, default_value_t = 0.92)]
+    pub blank_threshold: f32,
+
+    /// Pixel diff ratio threshold to flag sudden full-viewport jump
+    #[arg(long, default_value_t = 0.65)]
+    pub jump_threshold: f32,
+
+    /// Output directory for frames and reports
+    #[arg(long, default_value = "xcprobe-report")]
+    pub out: PathBuf,
+
+    /// Report format to generate
+    #[arg(long, value_enum, default_value_t = ReportFormat::Both)]
+    pub report: ReportFormat,
+
+    /// Print JSON summary to stdout
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Args, Debug)]
+pub struct ChatWatchLogArgs {
+    /// Target simulator UDID or "booted"
+    #[arg(long, default_value = "booted")]
+    pub target: String,
+
+    /// OSLog subsystem filter (e.g. com.ruska.pobbot)
+    #[arg(long)]
+    pub subsystem: String,
+
+    /// Optional category filter (e.g. ChatPerf)
+    #[arg(long)]
+    pub category: Option<String>,
+
+    /// Stop automatically after N seconds (0 = run until Ctrl-C)
+    #[arg(long, default_value_t = 0)]
+    pub duration: u64,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PerfCommand {
+    /// Record an Instruments trace (Animation Hitches / Allocations) via xcrun xctrace [roadmap v0.2]
+    Trace {
+        /// Bundle ID or running process name
+        #[arg(long)]
+        bundle: String,
+        /// Duration in seconds
+        #[arg(long, default_value_t = 15)]
+        duration: u64,
+    },
+}

@@ -1,0 +1,4 @@
+/target
+*.trace
+/reports
+.DS_Store

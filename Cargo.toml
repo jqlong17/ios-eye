@@ -1,0 +1,17 @@
+[package]
+name = "xcprobe"
+version = "0.1.0"
+edition = "2024"
+description = "AI-native iOS UI positioning, visual anomaly, and performance testing CLI"
+license = "MIT"
+readme = "README.md"
+keywords = ["ios", "xcode", "testing", "cli", "performance"]
+categories = ["command-line-utilities", "development-tools::testing"]
+
+[dependencies]
+anyhow = "1"
+chrono = { version = "0.4", features = ["serde"] }
+clap = { version = "4", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
