@@ -1,55 +1,55 @@
 # xcprobe
 
-**Outcome-first, Glass-Truth iOS UI & Performance Testing CLI — written in Rust.**
+**中文** | [English](./README.en.md)
 
-> **Never produce a false-green PASS when the user still sees a bug on the screen.**
->
-> 面向 AI Agent 与 iOS 工程师的「终态玻璃真相优先」自动化视觉与性能测试 CLI（纯 Rust，零额外 Key 默认复用宿主 AI 视觉能力）。
+**面向 AI Agent 与 iOS 工程师的「终态玻璃真相优先」UI 视觉与性能测试 CLI（纯 Rust 编写）。**
 
----
-
-## Why `xcprobe`?
-
-Most UI test suites test **internal code state** (view models, flags, accessibility queries) and proudly report `PASS` — even when the user opens the app and sees:
-- a **blank viewport** right after a long AI streaming message finishes;
-- a **scroll-anchor snap** that jumps to the top of the last bubble on the first upward swipe;
-- **clipped / overlapping text** or a frozen loading spinner;
-- **UI jank / dropped frames** during high-frequency streaming.
-
-`xcprobe` flips the paradigm to **Outcome-First / Glass-Truth**:
-1. **Judge PASS/FAIL strictly from the terminal pixels & user-observable state** (not internal assumptions).
-2. **Zero-Key Host-AI Native Vision (`--oracle host`, default)**: When run by a multimodal coding agent (Antigravity, Claude Code, Cursor, etc.), `xcprobe` does **not** ask you to configure a separate `OPENAI_API_KEY` or `GEMINI_API_KEY`. It runs deterministic pixel & anchor gates first, then emits `[NEEDS_HOST_REVIEW]` + `host-review.json` so your host AI inspects the terminal screenshots directly with its built-in vision.
-3. **Reverse-Diagnose on Failure**: Pairs terminal screenshots and contrast-stretched perceptual Diff PNGs with synchronized OSLog anchor telemetry and `xctrace` performance traces.
+> **绝不允许在用户肉眼还能看到 Bug 时，测试工具却报绿 `PASS`。**
 
 ---
 
-## Key Capabilities
+## 为什么做 `xcprobe`？
 
-- **OKLab Perceptual Diff + Highlight Diff PNG** (`xcprobe visual diff`)
-  - Pure-Rust OKLab Delta-E (`--perceptual-precision 0.98` ≈ Delta-E ≤ 2.0, human JND) filters subpixel anti-aliasing noise while catching real layout/content defects.
-  - Fast-path raw-byte exact-match short-circuit.
-  - Optional contrast-stretched magenta/red highlight Diff PNG (`--diff-out`).
-- **Anti-Flakiness Static Gate** (`xcprobe visual wait-static` / YAML `wait_until_static`)
-  - Polls consecutive frames until `stable_frames` consecutive pairs settle within perceptual `max_diff` and have no blank-screen anomalies — eliminating brittle `sleep()` hacks.
-- **Chat Positioning & Blanking Probe** (`xcprobe chat probe-position` / `watch-log`)
-  - Continuously samples a live chat screen to detect `BLANK_FULL_CONTENT`, `BLANK_AT_BOTTOM`, `BLANK_TO_CONTENT_SNAP`, `SUDDEN_FULL_JUMP`, and `SNAPPED_TO_LAST_BUBBLE_TOP`.
-  - Generates JSON + visual HTML filmstrip reports.
-- **Declarative YAML Scenarios** (`xcprobe run <scenario.yaml>`)
-  - Combines `wait_until_static`, `assert_terminal` (pixel + OSLog `xcprobe.anchor` + `ai_assert` / `ai_no_defects`), and automatic Diff PNG export on unexpected jumps.
-- **Host-AI Vision Protocol + Headless CI Fallback** (`--oracle host` | `--oracle api`)
-  - Ships with [`SKILL.md`](./SKILL.md) so host AI agents automatically inspect `host-review.json` PNGs before declaring final `PASS`.
-  - Supports `--oracle api` (`XCPROBE_VLM_API_KEY`, `GEMINI_API_KEY`, or `OPENAI_API_KEY`) for unattended CI pipelines.
-- **Hardware Performance Tracing** (`xcprobe perf trace`)
-  - Wraps `xcrun xctrace` with platform-aware template selection (`Time Profiler` on Simulator, `Animation Hitches` on physical iOS devices).
+传统 UI 自动化测试往往在测「代码内部状态」（ViewModel 字段、布尔标志、Accessibility 查询），经常出现**测试全绿通过，但真机一打开依然有问题**：
+- 长对话流式输出刚结束，底部视口突然**闪白 / 空白**；
+- 首次向上滑动时，列表异常**跳到最后一条消息气泡顶部**；
+- 文字截断、气泡重叠、或加载中 spinner 卡死；
+- 高频流式渲染时出现肉眼可见的**掉帧卡顿**。
+
+`xcprobe` 坚持 **终态优先 / 玻璃真相（Outcome-First / Glass-Truth）** 架构：
+1. **严格以屏幕最终像素与用户真实体感裁决 PASS / FAIL**，绝不靠代码正向推断掩盖缺陷。
+2. **零 Key 宿主 AI 原生视觉（`--oracle host`，默认模式）**：在反重力（Antigravity）、Claude Code、Cursor 等自带视觉能力的宿主 Agent 中调用时，**无需额外配置任何 `OPENAI_API_KEY` 或 `GEMINI_API_KEY`**。`xcprobe` 先执行确定性的像素/锚点门控，随后输出 `[NEEDS_HOST_REVIEW]` 与 `host-review.json`，直接由宿主 AI 用自身原生视觉看图裁决。
+3. **失败自动黑匣子反推**：一旦终态失败，将关键帧截图、对比度拉伸高亮 Diff PNG 与同步采集的 OSLog 锚点遥测、`xctrace` 性能轨迹打包归档，顺藤摸瓜定位根因。
 
 ---
 
-## Requirements
+## 核心能力
 
-- macOS with Xcode Command Line Tools (`xcrun simctl`, `xcrun devicectl`, `xcrun xctrace`)
-- Rust toolchain (`cargo` 1.85+ / Edition 2024)
+- **纯 Rust OKLab 人眼感知 Diff + 高亮 Diff PNG**（`xcprobe visual diff`）
+  - 内置 OKLab Delta-E 感知色差（`--perceptual-precision 0.98` ≈ Delta-E ≤ 2.0，人眼最小可察觉色差），天然过滤抗锯齿/子像素渲染微差，同时对白屏、错位、缺字零漏报。
+  - 完全一致的帧走原始字节零开销短路（`exact=true`）。
+  - 支持输出对比度拉伸的洋红高亮 Diff 图（`--diff-out diff.png`）。
+- **抗抖动画面静止门控**（`xcprobe visual wait-static` / YAML `wait_until_static`）
+  - 连续采样直到 `stable_frames`（默认 2）次感知帧差 `<= max_diff` 且无空白异常，彻底告别脆弱的死等 `sleep()`。
+- **长对话定位与白屏专项探测**（`xcprobe chat probe-position` / `watch-log`）
+  - 持续采样实时聊天界面，自动识别 `BLANK_FULL_CONTENT`、`BLANK_AT_BOTTOM`、`BLANK_TO_CONTENT_SNAP`、`SUDDEN_FULL_JUMP`、`SNAPPED_TO_LAST_BUBBLE_TOP`。
+  - 输出 JSON + 可视化胶片条 HTML 报告。
+- **声明式 YAML 终态场景编排**（`xcprobe run <scenario.yaml>`）
+  - 一个 `assert_terminal` 步骤即可同时组合：像素空白检查 + OSLog `xcprobe.anchor` 坐标断言 + `ai_assert` / `ai_no_defects` 视觉语义断言；若帧差超限自动落盘高亮 Diff PNG。
+- **宿主 AI 视觉协议 + 无人值守 CI 兜底**（`--oracle host` | `--oracle api`）
+  - 仓库内置 [`SKILL.md`](./SKILL.md)，约定宿主 AI 看到 `NEEDS_HOST_REVIEW` 时立刻读取 `host-review.json` 中的 PNG 裁决，未看图前绝不假报 `PASS`。
+  - 无宿主 Agent 的 GitHub Actions CI 环境可显式传 `--oracle api` 接入外部视觉接口。
+- **硬件级性能追踪**（`xcprobe perf trace`）
+  - 封装 `xcrun xctrace`，按平台自动选择模板（模拟器自动用 `Time Profiler`，真机自动用 `Animation Hitches`）。
 
-## Installation
+---
+
+## 环境要求
+
+- macOS + Xcode Command Line Tools（`xcrun simctl`、`xcrun devicectl`、`xcrun xctrace`）
+- Rust 工具链（`cargo` 1.85+ / Edition 2024）
+
+## 安装
 
 ```bash
 git clone https://github.com/jqlong17/xcprobe.git
@@ -58,7 +58,7 @@ cargo build --release
 ln -sf "$(pwd)/target/release/xcprobe" ~/.cargo/bin/xcprobe
 ```
 
-Verify your environment:
+检查本地环境：
 
 ```bash
 xcprobe doctor
@@ -67,16 +67,16 @@ xcprobe device list
 
 ---
 
-## Quickstart
+## 快速上手
 
-### 1. Wait until the Simulator screen settles & check for blanking
+### 1. 等待模拟器画面停稳并检查空白异常
 
 ```bash
 xcprobe visual wait-static --timeout-ms 5000
 xcprobe visual check
 ```
 
-### 2. Perceptual OKLab diff with contrast-stretched Diff PNG
+### 2. OKLab 感知对比并生成高亮 Diff PNG
 
 ```bash
 xcprobe visual diff before.png after.png \
@@ -84,25 +84,25 @@ xcprobe visual diff before.png after.png \
   --diff-out diff.png
 ```
 
-### 3. Zero-key Host-AI semantic visual assertion
+### 3. 零 Key 宿主 AI 视觉语义断言
 
 ```bash
 xcprobe visual ai-assert \
-  --prompt "The latest chat bubble is fully visible above the composer with no blank area or clipped text"
+  --prompt "聊天界面底部最后一条消息气泡完整可见，无大面积空白或文字截断"
 ```
 
-In default `--oracle host` mode, `xcprobe` captures the terminal PNG and prints a `[NEEDS_HOST_REVIEW]` packet for your host AI agent to inspect directly — **no API key needed**.
+默认 `--oracle host` 模式下，`xcprobe` 会保留终态截图并输出 `[NEEDS_HOST_REVIEW]`，由宿主 AI 直接看图裁决——**零 API Key**。
 
-In headless CI (without a host agent), pass `--oracle api`:
+如需在无人值守 CI 中运行，可切换 `--oracle api`：
 
 ```bash
 GEMINI_API_KEY=... xcprobe visual ai-no-defects --oracle api --fail-on-error
 ```
 
-### 4. Declarative YAML scenario (`xcprobe run`)
+### 4. 声明式 YAML 场景（`xcprobe run`）
 
 ```yaml
-name: "Chat Cold-Open & Terminal Anchor Check"
+name: "长对话冷启动与终态贴底校验"
 target: booted
 bundle: com.example.myapp
 subsystem: com.example.myapp
@@ -119,29 +119,29 @@ steps:
     stable_frames: 2
 
   - action: assert_terminal
-    label: "Terminal chat state: anchored at bottom, non-blank, zero visual defects"
+    label: "冷启动进长会话终态：底部贴底、非空白、视觉无缺陷"
     not_blank_bottom: true
     not_blank_full: true
     max_dist_from_bottom_pt: 40.0
     no_snap_to_bubble_top: true
-    ai_assert: "The last message bubble is fully rendered above the composer with no large blank region or overlapping text"
+    ai_assert: "底部最后一条消息气泡完整可见，上方无大面积意外空白，底部输入框正常显示"
 
   - action: wait
     ms: 600
 
   - action: assert_terminal
-    label: "No delayed jump after 600ms idle"
+    label: "静置 600ms 后无二次跳变"
     max_diff_from_prev: 0.01
     ai_no_defects: true
 ```
 
-Run it:
+执行：
 
 ```bash
 xcprobe run examples/pobbot-chat-vlm.yaml --out /tmp/xcprobe-out --fail-on-error
 ```
 
-### 5. Live chat positioning probe (filmstrip + HTML report)
+### 5. 聊天界面持续定位探测（胶片条 HTML 报告）
 
 ```bash
 xcprobe chat probe-position \
@@ -155,32 +155,32 @@ xcprobe chat probe-position \
 
 ---
 
-## Command Groups
+## 命令分组一览
 
-| Group | Subcommands | Purpose |
+| 命令组 | 子命令 | 说明 |
 | --- | --- | --- |
-| `doctor` | `xcprobe doctor` | Verify `xcrun`, `simctl`, `devicectl`, `xctrace` readiness |
-| `device` | `list`, `boot` | Discover & boot iOS Simulators / physical devices |
-| `visual` | `check`, `diff`, `wait-static`, `ai-assert`, `ai-no-defects` | Pixel ground-truth, OKLab perceptual diff, static gate, Host-AI / VLM oracle |
-| `chat` | `probe-position`, `watch-log` | Continuous chat blanking / scroll-jump probe & OSLog stream |
-| `run` | `xcprobe run <file.yaml>` | Execute declarative Act + Terminal-Assert scenarios |
-| `driver` | `init` | Generate lightweight Swift XCUITest gesture driver template |
-| `perf` | `trace` | Record & gate Instruments traces via `xctrace` |
+| `doctor` | `xcprobe doctor` | 检查 `xcrun`、`simctl`、`devicectl`、`xctrace` 就绪状态 |
+| `device` | `list`、`boot` | 发现并启动 iOS 模拟器 / 查看已连真机 |
+| `visual` | `check`、`diff`、`wait-static`、`ai-assert`、`ai-no-defects` | 像素空白检测、OKLab 感知 Diff、画面静止门控、宿主 AI / VLM 视觉裁决 |
+| `chat` | `probe-position`、`watch-log` | 持续抓取聊天白屏/跳顶异常并生成报告、流式查看 OSLog |
+| `run` | `xcprobe run <file.yaml>` | 执行声明式「操作 + 终态断言」YAML 场景 |
+| `driver` | `init` | 生成轻量 Swift XCUITest 手势驱动模板 |
+| `perf` | `trace` | 通过 `xctrace` 录制并校验硬件性能指标 |
 
 ---
 
-## Roadmap
+## 演进路线（Roadmap）
 
-- [x] Grouped Rust CLI (`doctor`, `device`, `visual`, `chat`, `run`, `driver`, `perf`)
-- [x] Pure-Rust OKLab perceptual Delta-E diff & contrast-stretched highlight Diff PNG
-- [x] Anti-flakiness `wait-static` terminal settle gate
-- [x] Zero-key Host-AI Vision protocol (`NEEDS_HOST_REVIEW` + `host-review.json` + `SKILL.md`) with headless CI `--oracle api` fallback
-- [ ] **Black-Box Flight Recorder**: automatically harvest `.ips` crash reports, OSLog slices, and Diff PNGs into a single HTML/Markdown post-mortem bundle on any `FAIL`
-- [ ] **Zero-XCUITest Simulator Touch Injection**: lightweight Swift `DTUHID` helper (Xcode 27 / iOS 26+) for instant `tap` / `swipe` / `scroll` without building an XCUITest runner
-- [ ] **Real-Device Lightweight Swift HTTP Runner**: minimal `XCPointerEventPath` gesture & Accessibility tree daemon for physical iPhones
+- [x] 分组清晰的纯 Rust CLI 框架（`doctor`、`device`、`visual`、`chat`、`run`、`driver`、`perf`）
+- [x] 纯 Rust OKLab 感知 Delta-E 对比与对比度拉伸高亮 Diff PNG
+- [x] 抗抖动 `wait-static` 终态静止门控
+- [x] 零 Key 宿主 AI 视觉协议（`NEEDS_HOST_REVIEW` + `host-review.json` + `SKILL.md`）及 CI `--oracle api` 兜底
+- [ ] **黑匣子反推引擎**：任一终态断言失败时自动聚合 `.ips` 崩溃日志、同期 OSLog 与高亮 Diff PNG，输出单文件 HTML/Markdown 复盘报告
+- [ ] **模拟器零 XCUITest 原生触控注入**：基于 Xcode 27 / iOS 26+ `DTUHID` 的轻量 Swift Helper，免编译直接注入 `tap` / `swipe` / `scroll`
+- [ ] **真机极轻 Swift HTTP Runner**：基于 `XCPointerEventPath` 的毫秒级真机手势与 Accessibility 层级守护进程
 
 ---
 
 ## License
 
-MIT — see [LICENSE](./LICENSE).
+MIT — 详见 [LICENSE](./LICENSE)。
