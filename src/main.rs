@@ -10,7 +10,10 @@ mod visual;
 
 use anyhow::Result;
 use clap::Parser;
-use cli::{ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, PerfCommand, VisualCommand};
+use cli::{
+    ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, OracleModeArg, PerfCommand,
+    VisualCommand,
+};
 use std::path::PathBuf;
 use visual::ContentInsets;
 
@@ -118,76 +121,120 @@ fn main() -> Result<()> {
                 Ok(())
             }
             VisualCommand::AiAssert(args) => {
-                let provider = oracle_vlm::VlmProvider::resolve(
-                    args.model.as_deref(),
-                    args.endpoint.as_deref(),
-                )?;
-                let temp_path: Option<PathBuf>;
                 let path = if let Some(f) = args.file {
-                    temp_path = None;
                     f
                 } else {
-                    let p = std::env::temp_dir().join("xcprobe-ai-assert.png");
-                    device::capture_screenshot(&args.target, &p)?;
-                    temp_path = Some(p.clone());
-                    p
+                    device::capture_screenshot(&args.target, &args.out)?;
+                    args.out
                 };
-                let verdict = oracle_vlm::ai_assert(&path, &args.prompt, &provider)?;
-                if let Some(p) = temp_path {
-                    let _ = std::fs::remove_file(p);
-                }
-                if args.json {
-                    println!("{}", serde_json::to_string_pretty(&verdict)?);
-                } else {
-                    let tag = if verdict.pass { "PASS" } else { "FAIL" };
-                    println!(
-                        "[{tag}] ({}/{}) loading={} · {}",
-                        verdict.provider, verdict.model, verdict.loading, verdict.observation
-                    );
-                    for d in &verdict.defects {
-                        println!("  -> {d}");
+                let abs = std::fs::canonicalize(&path).unwrap_or(path);
+                match args.oracle {
+                    OracleModeArg::Host => {
+                        let packet = oracle_vlm::HostReviewPacket {
+                            status: "NEEDS_HOST_REVIEW".to_string(),
+                            instruction: "Host AI: inspect the screenshot PNG with your built-in vision tool and decide PASS/FAIL strictly from the visible pixels.".to_string(),
+                            items: vec![oracle_vlm::HostReviewItem {
+                                step_index: 1,
+                                label: "ai_assert".to_string(),
+                                screenshot_path: abs.display().to_string(),
+                                diff_image_path: None,
+                                kind: "ai_assert".to_string(),
+                                prompt: args.prompt,
+                                rubric: oracle_vlm::host_review_rubric().to_string(),
+                            }],
+                        };
+                        if args.json {
+                            println!("{}", serde_json::to_string_pretty(&packet)?);
+                        } else {
+                            println!("[NEEDS_HOST_REVIEW] (zero-key Host AI vision mode)");
+                            println!("  Screenshot: {}", abs.display());
+                            println!("  Assertion:  {}", packet.items[0].prompt);
+                            println!("  Rubric:     {}", packet.items[0].rubric);
+                        }
+                        Ok(())
+                    }
+                    OracleModeArg::Api => {
+                        let provider = oracle_vlm::VlmProvider::resolve(
+                            args.model.as_deref(),
+                            args.endpoint.as_deref(),
+                        )?;
+                        let verdict = oracle_vlm::ai_assert(&abs, &args.prompt, &provider)?;
+                        if args.json {
+                            println!("{}", serde_json::to_string_pretty(&verdict)?);
+                        } else {
+                            let tag = if verdict.pass { "PASS" } else { "FAIL" };
+                            println!(
+                                "[{tag}] ({}/{}) loading={} · {}",
+                                verdict.provider, verdict.model, verdict.loading, verdict.observation
+                            );
+                            for d in &verdict.defects {
+                                println!("  -> {d}");
+                            }
+                        }
+                        if args.fail_on_error && !verdict.pass {
+                            anyhow::bail!("VLM assertion failed");
+                        }
+                        Ok(())
                     }
                 }
-                if args.fail_on_error && !verdict.pass {
-                    anyhow::bail!("VLM assertion failed");
-                }
-                Ok(())
             }
             VisualCommand::AiNoDefects(args) => {
-                let provider = oracle_vlm::VlmProvider::resolve(
-                    args.model.as_deref(),
-                    args.endpoint.as_deref(),
-                )?;
-                let temp_path: Option<PathBuf>;
                 let path = if let Some(f) = args.file {
-                    temp_path = None;
                     f
                 } else {
-                    let p = std::env::temp_dir().join("xcprobe-ai-defects.png");
-                    device::capture_screenshot(&args.target, &p)?;
-                    temp_path = Some(p.clone());
-                    p
+                    device::capture_screenshot(&args.target, &args.out)?;
+                    args.out
                 };
-                let verdict = oracle_vlm::ai_no_defects(&path, &provider)?;
-                if let Some(p) = temp_path {
-                    let _ = std::fs::remove_file(p);
-                }
-                if args.json {
-                    println!("{}", serde_json::to_string_pretty(&verdict)?);
-                } else {
-                    let tag = if verdict.pass { "PASS" } else { "FAIL" };
-                    println!(
-                        "[{tag}] ({}/{}) loading={} · {}",
-                        verdict.provider, verdict.model, verdict.loading, verdict.observation
-                    );
-                    for d in &verdict.defects {
-                        println!("  -> {d}");
+                let abs = std::fs::canonicalize(&path).unwrap_or(path);
+                match args.oracle {
+                    OracleModeArg::Host => {
+                        let packet = oracle_vlm::HostReviewPacket {
+                            status: "NEEDS_HOST_REVIEW".to_string(),
+                            instruction: "Host AI: inspect the screenshot PNG with your built-in vision tool and report any user-visible UI defects.".to_string(),
+                            items: vec![oracle_vlm::HostReviewItem {
+                                step_index: 1,
+                                label: "ai_no_defects".to_string(),
+                                screenshot_path: abs.display().to_string(),
+                                diff_image_path: None,
+                                kind: "ai_no_defects".to_string(),
+                                prompt: oracle_vlm::default_no_defects_prompt().to_string(),
+                                rubric: oracle_vlm::host_review_rubric().to_string(),
+                            }],
+                        };
+                        if args.json {
+                            println!("{}", serde_json::to_string_pretty(&packet)?);
+                        } else {
+                            println!("[NEEDS_HOST_REVIEW] (zero-key Host AI vision mode)");
+                            println!("  Screenshot: {}", abs.display());
+                            println!("  Check:      {}", packet.items[0].prompt);
+                            println!("  Rubric:     {}", packet.items[0].rubric);
+                        }
+                        Ok(())
+                    }
+                    OracleModeArg::Api => {
+                        let provider = oracle_vlm::VlmProvider::resolve(
+                            args.model.as_deref(),
+                            args.endpoint.as_deref(),
+                        )?;
+                        let verdict = oracle_vlm::ai_no_defects(&abs, &provider)?;
+                        if args.json {
+                            println!("{}", serde_json::to_string_pretty(&verdict)?);
+                        } else {
+                            let tag = if verdict.pass { "PASS" } else { "FAIL" };
+                            println!(
+                                "[{tag}] ({}/{}) loading={} · {}",
+                                verdict.provider, verdict.model, verdict.loading, verdict.observation
+                            );
+                            for d in &verdict.defects {
+                                println!("  -> {d}");
+                            }
+                        }
+                        if args.fail_on_error && !verdict.pass {
+                            anyhow::bail!("VLM detected visual defect(s)");
+                        }
+                        Ok(())
                     }
                 }
-                if args.fail_on_error && !verdict.pass {
-                    anyhow::bail!("VLM detected visual defect(s)");
-                }
-                Ok(())
             }
         },
 
@@ -197,7 +244,17 @@ fn main() -> Result<()> {
         },
 
         Commands::Run(args) => {
-            scenario::run_scenario_file(&args.scenario, &args.out, args.json, args.fail_on_error)
+            let mode = match args.oracle {
+                OracleModeArg::Host => oracle_vlm::OracleMode::Host,
+                OracleModeArg::Api => oracle_vlm::OracleMode::Api,
+            };
+            scenario::run_scenario_file(
+                &args.scenario,
+                &args.out,
+                mode,
+                args.json,
+                args.fail_on_error,
+            )
         }
 
         Commands::Driver { action } => match action {

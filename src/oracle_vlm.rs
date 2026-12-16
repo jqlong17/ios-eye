@@ -5,6 +5,43 @@ use std::fs;
 use std::path::Path;
 use std::process::Command;
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OracleMode {
+    /// Default zero-key mode: emit a structured review packet (PNG path + prompt + rubric)
+    /// for the host AI agent (Antigravity / Claude Code / Cursor) to inspect with its native vision.
+    Host,
+    /// Optional headless CI mode: call an OpenAI-compatible or Gemini REST Vision API.
+    Api,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostReviewItem {
+    pub step_index: usize,
+    pub label: String,
+    pub screenshot_path: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub diff_image_path: Option<String>,
+    pub kind: String,
+    pub prompt: String,
+    pub rubric: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostReviewPacket {
+    pub status: String,
+    pub instruction: String,
+    pub items: Vec<HostReviewItem>,
+}
+
+pub fn default_no_defects_prompt() -> &'static str {
+    "Inspect this iOS screen for any user-visible UI defects: large unexpected blank areas, cut-off or overlapping text, broken message bubbles, misaligned layout, error banners, or stuck loading spinners."
+}
+
+pub fn host_review_rubric() -> &'static str {
+    "Treat the screenshot pixels as the SOLE source of truth. If a loading spinner/skeleton or unexpected blank region is visible, FAIL. Never mark PASS if the assertion is not unambiguously visible."
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VlmVerdict {
     pub pass: bool,

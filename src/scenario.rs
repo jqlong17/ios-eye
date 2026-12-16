@@ -1,5 +1,7 @@
 use crate::device;
-use crate::oracle_vlm::{self, VlmProvider, VlmVerdict};
+use crate::oracle_vlm::{
+    self, HostReviewItem, HostReviewPacket, OracleMode, VlmProvider, VlmVerdict,
+};
 use crate::visual::{
     ContentInsets, VisualMetrics, analyze_rgb_image, diff_rgb_images_perceptual, wait_until_static,
     write_contrast_diff_png,
@@ -227,9 +229,13 @@ pub struct ScenarioReport {
     pub scenario_name: String,
     pub generated_at: String,
     pub target: String,
+    /// "PASS", "NEEDS_HOST_REVIEW", or "FAIL"
+    pub status: String,
     pub passed: bool,
     pub total_steps: usize,
     pub failed_steps: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host_review_file: Option<String>,
     pub steps: Vec<StepResult>,
 }
 
@@ -292,6 +298,7 @@ pub fn evaluate_terminal_assertion(
 pub fn run_scenario_file(
     scenario_path: &Path,
     out_dir: &Path,
+    oracle_mode: OracleMode,
     as_json: bool,
     fail_on_error: bool,
 ) -> Result<()> {
@@ -360,6 +367,7 @@ pub fn run_scenario_file(
     let mut prev_img: Option<image::RgbImage> = None;
     let mut prev_metrics: Option<VisualMetrics> = None;
     let mut shot_seq: usize = 0;
+    let mut host_review_items: Vec<HostReviewItem> = Vec::new();
 
     for (idx, step) in spec.steps.iter().enumerate() {
         let step_num = idx + 1;
@@ -510,33 +518,66 @@ pub fn run_scenario_file(
                     }
                 }
 
-                // Optional VLM semantic oracle (Midscene ai_assert / Maestro ai_no_defects)
+                // Optional VLM semantic oracle:
+                // - Host mode (zero-key default): emit screenshot + prompt into host-review.json
+                //   for the host AI (Antigravity / Claude Code) to inspect directly with native vision.
+                // - Api mode (headless CI): call external Vision REST API.
                 let mut vlm_verdict: Option<VlmVerdict> = None;
+                let step_label = assertion
+                    .label
+                    .clone()
+                    .unwrap_or_else(|| format!("terminal assertion #{shot_seq}"));
                 if assertion.ai_assert.is_some() || assertion.ai_no_defects {
-                    match VlmProvider::resolve(None, None) {
-                        Ok(provider) => {
-                            let res = if let Some(prompt) = &assertion.ai_assert {
-                                oracle_vlm::ai_assert(&abs, prompt, &provider)
+                    match oracle_mode {
+                        OracleMode::Host => {
+                            let abs_canon = fs::canonicalize(&abs).unwrap_or_else(|_| abs.clone());
+                            let diff_abs_opt = diff_image.as_ref().map(|d| {
+                                let p = out_dir.join(d);
+                                fs::canonicalize(&p).unwrap_or(p).display().to_string()
+                            });
+                            let (kind, prompt) = if let Some(p) = &assertion.ai_assert {
+                                ("ai_assert".to_string(), p.clone())
                             } else {
-                                oracle_vlm::ai_no_defects(&abs, &provider)
+                                (
+                                    "ai_no_defects".to_string(),
+                                    oracle_vlm::default_no_defects_prompt().to_string(),
+                                )
                             };
-                            match res {
-                                Ok(v) => {
-                                    if !v.pass {
-                                        for d in &v.defects {
-                                            failures.push(format!("VLM_DEFECT: {d}"));
+                            host_review_items.push(HostReviewItem {
+                                step_index: step_num,
+                                label: step_label.clone(),
+                                screenshot_path: abs_canon.display().to_string(),
+                                diff_image_path: diff_abs_opt,
+                                kind,
+                                prompt,
+                                rubric: oracle_vlm::host_review_rubric().to_string(),
+                            });
+                        }
+                        OracleMode::Api => match VlmProvider::resolve(None, None) {
+                            Ok(provider) => {
+                                let res = if let Some(prompt) = &assertion.ai_assert {
+                                    oracle_vlm::ai_assert(&abs, prompt, &provider)
+                                } else {
+                                    oracle_vlm::ai_no_defects(&abs, &provider)
+                                };
+                                match res {
+                                    Ok(v) => {
+                                        if !v.pass {
+                                            for d in &v.defects {
+                                                failures.push(format!("VLM_DEFECT: {d}"));
+                                            }
                                         }
+                                        vlm_verdict = Some(v);
                                     }
-                                    vlm_verdict = Some(v);
-                                }
-                                Err(err) => {
-                                    failures.push(format!("VLM_ERROR: {err}"));
+                                    Err(err) => {
+                                        failures.push(format!("VLM_ERROR: {err}"));
+                                    }
                                 }
                             }
-                        }
-                        Err(err) => {
-                            failures.push(format!("VLM_NOT_CONFIGURED: {err}"));
-                        }
+                            Err(err) => {
+                                failures.push(format!("VLM_NOT_CONFIGURED: {err}"));
+                            }
+                        },
                     }
                 }
 
@@ -544,10 +585,7 @@ pub fn run_scenario_file(
                 results.push(StepResult {
                     step_index: step_num,
                     kind: "assert_terminal".to_string(),
-                    label: assertion
-                        .label
-                        .clone()
-                        .unwrap_or_else(|| format!("terminal assertion #{shot_seq}")),
+                    label: step_label,
                     elapsed_ms: start.elapsed().as_millis() as u64,
                     passed,
                     failures,
@@ -569,14 +607,42 @@ pub fn run_scenario_file(
     }
 
     let failed_steps = results.iter().filter(|r| !r.passed).count();
+    let host_review_file = if !host_review_items.is_empty() {
+        let review_path = out_dir.join("host-review.json");
+        let packet = HostReviewPacket {
+            status: "NEEDS_HOST_REVIEW".to_string(),
+            instruction: "Host AI: inspect each screenshot PNG with your built-in vision tool before declaring final PASS/FAIL.".to_string(),
+            items: host_review_items,
+        };
+        fs::write(&review_path, serde_json::to_string_pretty(&packet)?)?;
+        Some(
+            fs::canonicalize(&review_path)
+                .unwrap_or(review_path)
+                .display()
+                .to_string(),
+        )
+    } else {
+        None
+    };
+
+    let status = if failed_steps > 0 {
+        "FAIL".to_string()
+    } else if host_review_file.is_some() {
+        "NEEDS_HOST_REVIEW".to_string()
+    } else {
+        "PASS".to_string()
+    };
+
     let report = ScenarioReport {
         tool: format!("xcprobe {}", env!("CARGO_PKG_VERSION")),
         scenario_name: spec.name,
         generated_at: Utc::now().to_rfc3339(),
         target: spec.target,
+        status: status.clone(),
         passed: failed_steps == 0,
         total_steps: results.len(),
         failed_steps,
+        host_review_file: host_review_file.clone(),
         steps: results,
     };
 
@@ -586,9 +652,8 @@ pub fn run_scenario_file(
     if as_json {
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
-        let verdict = if report.passed { "PASS" } else { "FAIL" };
         println!(
-            "[{verdict}] scenario=\"{}\" · {}/{} steps passed",
+            "[{status}] scenario=\"{}\" · {}/{} deterministic checks passed",
             report.scenario_name,
             report.total_steps - report.failed_steps,
             report.total_steps
@@ -601,6 +666,9 @@ pub fn run_scenario_file(
             }
         }
         println!("  JSON: {}", json_path.display());
+        if let Some(hr) = &host_review_file {
+            println!("  Host Vision Review: {hr}");
+        }
     }
 
     if fail_on_error && !report.passed {

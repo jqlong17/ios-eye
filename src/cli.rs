@@ -170,6 +170,14 @@ pub struct VisualWaitStaticArgs {
     pub json: bool,
 }
 
+#[derive(ValueEnum, Clone, Debug, PartialEq, Eq)]
+pub enum OracleModeArg {
+    /// Zero-key default: emit PNG + rubric for the host AI agent's native vision
+    Host,
+    /// Headless CI fallback: call external Vision API via env key
+    Api,
+}
+
 #[derive(Args, Debug)]
 pub struct VisualAiAssertArgs {
     /// Natural-language terminal UI assertion to evaluate against the pixels
@@ -178,19 +186,25 @@ pub struct VisualAiAssertArgs {
     /// Evaluate an existing PNG file instead of capturing from a device
     #[arg(long)]
     pub file: Option<PathBuf>,
+    /// Where to save captured screenshot when --file is not set (kept for host AI vision review)
+    #[arg(long, default_value = "/tmp/xcprobe-ai-assert.png")]
+    pub out: PathBuf,
     /// Target simulator UDID or "booted" (ignored if --file is provided)
     #[arg(long, default_value = "booted")]
     pub target: String,
-    /// Override VLM model name (or set XCPROBE_VLM_MODEL)
+    /// Vision oracle mode: "host" (default, zero-key host AI vision) or "api" (headless CI)
+    #[arg(long, value_enum, default_value_t = OracleModeArg::Host)]
+    pub oracle: OracleModeArg,
+    /// Override VLM model name (only used with --oracle api)
     #[arg(long)]
     pub model: Option<String>,
-    /// Override OpenAI-compatible VLM endpoint (or set XCPROBE_VLM_API_URL)
+    /// Override OpenAI-compatible VLM endpoint (only used with --oracle api)
     #[arg(long)]
     pub endpoint: Option<String>,
     /// Output as JSON
     #[arg(long)]
     pub json: bool,
-    /// Exit non-zero when the assertion fails
+    /// Exit non-zero when the assertion fails (in --oracle api mode)
     #[arg(long)]
     pub fail_on_error: bool,
 }
@@ -200,19 +214,25 @@ pub struct VisualAiNoDefectsArgs {
     /// Evaluate an existing PNG file instead of capturing from a device
     #[arg(long)]
     pub file: Option<PathBuf>,
+    /// Where to save captured screenshot when --file is not set (kept for host AI vision review)
+    #[arg(long, default_value = "/tmp/xcprobe-ai-defects.png")]
+    pub out: PathBuf,
     /// Target simulator UDID or "booted" (ignored if --file is provided)
     #[arg(long, default_value = "booted")]
     pub target: String,
-    /// Override VLM model name (or set XCPROBE_VLM_MODEL)
+    /// Vision oracle mode: "host" (default, zero-key host AI vision) or "api" (headless CI)
+    #[arg(long, value_enum, default_value_t = OracleModeArg::Host)]
+    pub oracle: OracleModeArg,
+    /// Override VLM model name (only used with --oracle api)
     #[arg(long)]
     pub model: Option<String>,
-    /// Override OpenAI-compatible VLM endpoint (or set XCPROBE_VLM_API_URL)
+    /// Override OpenAI-compatible VLM endpoint (only used with --oracle api)
     #[arg(long)]
     pub endpoint: Option<String>,
     /// Output as JSON
     #[arg(long)]
     pub json: bool,
-    /// Exit non-zero when visual defects are detected
+    /// Exit non-zero when visual defects are detected (in --oracle api mode)
     #[arg(long)]
     pub fail_on_error: bool,
 }
@@ -327,6 +347,10 @@ pub struct RunScenarioArgs {
     /// Output directory for step screenshots and scenario-report.json
     #[arg(long, default_value = "xcprobe-scenario-out")]
     pub out: PathBuf,
+
+    /// Vision oracle mode for ai_assert / ai_no_defects: "host" (default, zero-key host AI) or "api"
+    #[arg(long, value_enum, default_value_t = OracleModeArg::Host)]
+    pub oracle: OracleModeArg,
 
     /// Print JSON report to stdout
     #[arg(long)]
