@@ -4,11 +4,12 @@ mod device;
 mod doctor;
 mod perf;
 mod report;
+mod scenario;
 mod visual;
 
 use anyhow::Result;
 use clap::Parser;
-use cli::{ChatCommand, Cli, Commands, DeviceCommand, PerfCommand, VisualCommand};
+use cli::{ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, PerfCommand, VisualCommand};
 use std::path::PathBuf;
 use visual::ContentInsets;
 
@@ -80,6 +81,14 @@ fn main() -> Result<()> {
         Commands::Chat { action } => match action {
             ChatCommand::ProbePosition(args) => chat::run_probe_position(args),
             ChatCommand::WatchLog(args) => chat::run_watch_log(args),
+        },
+
+        Commands::Run(args) => {
+            scenario::run_scenario_file(&args.scenario, &args.out, args.json, args.fail_on_error)
+        }
+
+        Commands::Driver { action } => match action {
+            DriverCommand::Init { out } => scenario::write_xcuitest_driver_template(&out),
         },
 
         Commands::Perf { action } => match action {

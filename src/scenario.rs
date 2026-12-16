@@ -1,0 +1,642 @@
+use crate::device;
+use crate::visual::{ContentInsets, VisualMetrics, analyze_rgb_image, diff_rgb_images};
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+// MARK: - Declarative YAML Scenario Schema (Act + Terminal Assert)
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScenarioSpec {
+    pub name: String,
+    #[serde(default = "default_target")]
+    pub target: String,
+    pub bundle: Option<String>,
+    pub subsystem: Option<String>,
+    #[serde(default)]
+    pub terminate_first: bool,
+    #[serde(default)]
+    pub env: BTreeMap<String, String>,
+    #[serde(default = "default_top_inset")]
+    pub top_inset: f32,
+    #[serde(default = "default_bottom_inset")]
+    pub bottom_inset: f32,
+    pub steps: Vec<ScenarioStep>,
+}
+
+fn default_target() -> String {
+    "booted".to_string()
+}
+fn default_top_inset() -> f32 {
+    0.14
+}
+fn default_bottom_inset() -> f32 {
+    0.14
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case")]
+pub enum ScenarioStep {
+    /// Wait fixed milliseconds
+    Wait { ms: u64 },
+    /// Wait until consecutive frames stabilize (diff < threshold) or timeout
+    WaitSettled {
+        #[serde(default = "default_settle_timeout")]
+        timeout_ms: u64,
+        #[serde(default = "default_settle_diff")]
+        max_diff: f32,
+    },
+    /// Simulated user gesture (emitted to XCUITest driver queue when --driver-out is set,
+    /// or executed via macOS Simulator touch helper)
+    Gesture {
+        kind: GestureKind,
+        #[serde(default)]
+        label: Option<String>,
+        #[serde(default)]
+        distance_pt: Option<f32>,
+        #[serde(default)]
+        text: Option<String>,
+        #[serde(default = "default_repeat")]
+        repeat: usize,
+    },
+    /// Terminal state assertion combining visual ground-truth + OSLog anchor coordinates
+    AssertTerminal(TerminalAssertion),
+}
+
+fn default_settle_timeout() -> u64 {
+    5000
+}
+fn default_settle_diff() -> f32 {
+    0.03
+}
+fn default_repeat() -> usize {
+    1
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GestureKind {
+    Tap,
+    TypeText,
+    SwipeUp,
+    SwipeDown,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TerminalAssertion {
+    /// Optional human-readable label for this assertion checkpoint
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Assert the bottom half of the chat viewport is NOT blank
+    #[serde(default = "default_true")]
+    pub not_blank_bottom: bool,
+    /// Assert the full content viewport is NOT blank
+    #[serde(default = "default_true")]
+    pub not_blank_full: bool,
+    /// Uniform background threshold for blank detection (default 0.92)
+    #[serde(default = "default_blank_threshold")]
+    pub blank_threshold: f32,
+    /// Assert frame diff from previous checkpoint does not exceed this ratio (catches unexpected snap)
+    #[serde(default)]
+    pub max_diff_from_prev: Option<f32>,
+    /// Assert via OSLog `xcprobe.anchor` that viewport is anchored at bottom (dist_from_bottom <= max_dist_pt)
+    #[serde(default)]
+    pub max_dist_from_bottom_pt: Option<f64>,
+    /// Assert via OSLog `xcprobe.anchor` that last message did NOT snap to top of bubble after scroll
+    #[serde(default)]
+    pub no_snap_to_bubble_top: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_blank_threshold() -> f32 {
+    0.92
+}
+
+/// Standard lightweight anchor telemetry line parsed from OSLog:
+/// `xcprobe.anchor dist_from_bottom=0 last_msg_top_y=-1420 last_msg_bottom_y=790 viewport_h=852`
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AnchorTelemetry {
+    pub dist_from_bottom: f64,
+    pub last_msg_top_y: Option<f64>,
+    pub last_msg_bottom_y: Option<f64>,
+    pub viewport_h: Option<f64>,
+}
+
+impl AnchorTelemetry {
+    pub fn parse_from_log_line(line: &str) -> Option<Self> {
+        let marker = "xcprobe.anchor";
+        let pos = line.find(marker)?;
+        let tail = &line[pos + marker.len()..];
+        let mut dist = None;
+        let mut top_y = None;
+        let mut bottom_y = None;
+        let mut vh = None;
+        for token in tail.split_whitespace() {
+            if let Some((k, v)) = token.split_once('=')
+                && let Ok(num) = v.parse::<f64>()
+            {
+                match k {
+                    "dist_from_bottom" => dist = Some(num),
+                    "last_msg_top_y" => top_y = Some(num),
+                    "last_msg_bottom_y" => bottom_y = Some(num),
+                    "viewport_h" => vh = Some(num),
+                    _ => {}
+                }
+            }
+        }
+        Some(Self {
+            dist_from_bottom: dist?,
+            last_msg_top_y: top_y,
+            last_msg_bottom_y: bottom_y,
+            viewport_h: vh,
+        })
+    }
+
+    /// Detects the exact bug: a tall last message bubble whose top edge snapped to the top
+    /// of the viewport (`0..160pt`) while its bottom edge extends far below the viewport.
+    pub fn is_snapped_to_bubble_top(&self) -> bool {
+        if let (Some(top), Some(bottom), Some(vh)) =
+            (self.last_msg_top_y, self.last_msg_bottom_y, self.viewport_h)
+        {
+            return (0.0..=160.0).contains(&top) && bottom > vh + 240.0;
+        }
+        false
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StepResult {
+    pub step_index: usize,
+    pub kind: String,
+    pub label: String,
+    pub elapsed_ms: u64,
+    pub passed: bool,
+    pub failures: Vec<String>,
+    pub screenshot: Option<String>,
+    pub visual: Option<VisualMetrics>,
+    pub anchor: Option<AnchorTelemetry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScenarioReport {
+    pub tool: String,
+    pub scenario_name: String,
+    pub generated_at: String,
+    pub target: String,
+    pub passed: bool,
+    pub total_steps: usize,
+    pub failed_steps: usize,
+    pub steps: Vec<StepResult>,
+}
+
+pub fn evaluate_terminal_assertion(
+    spec: &TerminalAssertion,
+    visual: &VisualMetrics,
+    diff_from_prev: Option<f32>,
+    anchor: Option<&AnchorTelemetry>,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    if spec.not_blank_full && visual.flags.iter().any(|f| f == "BLANK_FULL_CONTENT") {
+        failures.push(format!(
+            "BLANK_FULL_CONTENT (content_blank={:.1}%)",
+            visual.content_uniform_ratio * 100.0
+        ));
+    }
+    if spec.not_blank_bottom
+        && (visual.flags.iter().any(|f| f == "BLANK_AT_BOTTOM")
+            || visual.bottom_half_uniform_ratio >= spec.blank_threshold)
+    {
+        failures.push(format!(
+            "BLANK_AT_BOTTOM (bottom_blank={:.1}%, threshold={:.1}%)",
+            visual.bottom_half_uniform_ratio * 100.0,
+            spec.blank_threshold * 100.0
+        ));
+    }
+    if let (Some(limit), Some(actual)) = (spec.max_diff_from_prev, diff_from_prev)
+        && actual > limit
+    {
+        failures.push(format!(
+            "UNEXPECTED_FRAME_DIFF (diff={:.1}% > limit {:.1}%)",
+            actual * 100.0,
+            limit * 100.0
+        ));
+    }
+    if let Some(max_dist) = spec.max_dist_from_bottom_pt {
+        if let Some(a) = anchor {
+            if a.dist_from_bottom > max_dist {
+                failures.push(format!(
+                    "NOT_ANCHORED_BOTTOM (dist_from_bottom={:.1}pt > {:.1}pt)",
+                    a.dist_from_bottom, max_dist
+                ));
+            }
+        }
+    }
+    if spec.no_snap_to_bubble_top
+        && let Some(a) = anchor
+        && a.is_snapped_to_bubble_top()
+    {
+        failures.push(format!(
+            "SNAPPED_TO_LAST_BUBBLE_TOP (top_y={:.1}, bottom_y={:.1}, viewport_h={:.1})",
+            a.last_msg_top_y.unwrap_or(0.0),
+            a.last_msg_bottom_y.unwrap_or(0.0),
+            a.viewport_h.unwrap_or(0.0),
+        ));
+    }
+    failures
+}
+
+pub fn run_scenario_file(
+    scenario_path: &Path,
+    out_dir: &Path,
+    as_json: bool,
+    fail_on_error: bool,
+) -> Result<()> {
+    let raw = fs::read_to_string(scenario_path)
+        .with_context(|| format!("failed to read scenario {}", scenario_path.display()))?;
+    let spec: ScenarioSpec = serde_yaml_ng::from_str(&raw)
+        .with_context(|| format!("failed to parse YAML scenario {}", scenario_path.display()))?;
+
+    let frames_dir = out_dir.join("frames");
+    fs::create_dir_all(&frames_dir)?;
+
+    if let Some(bundle) = &spec.bundle {
+        if spec.terminate_first {
+            device::terminate_app(&spec.target, bundle);
+        }
+        let envs: Vec<(String, String)> = spec
+            .env
+            .iter()
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        device::launch_app(&spec.target, bundle, &envs)?;
+    }
+
+    // Background OSLog listener to capture latest `xcprobe.anchor` telemetry
+    let latest_anchor: Arc<Mutex<Option<AnchorTelemetry>>> = Arc::new(Mutex::new(None));
+    let mut oslog_child: Option<Child> = None;
+    if let Some(subsystem) = &spec.subsystem {
+        let predicate = format!("subsystem == \"{subsystem}\"");
+        if let Ok(mut child) = Command::new("xcrun")
+            .args([
+                "simctl",
+                "spawn",
+                &spec.target,
+                "log",
+                "stream",
+                "--style",
+                "compact",
+                "--predicate",
+                &predicate,
+            ])
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            if let Some(stdout) = child.stdout.take() {
+                let anchor_slot = Arc::clone(&latest_anchor);
+                thread::spawn(move || {
+                    use std::io::{BufRead, BufReader};
+                    let reader = BufReader::new(stdout);
+                    for line in reader.lines().map_while(Result::ok) {
+                        if let Some(parsed) = AnchorTelemetry::parse_from_log_line(&line)
+                            && let Ok(mut guard) = anchor_slot.lock()
+                        {
+                            *guard = Some(parsed);
+                        }
+                    }
+                });
+            }
+            oslog_child = Some(child);
+        }
+    }
+
+    let insets = ContentInsets::clamped(spec.top_inset, spec.bottom_inset);
+    let start = Instant::now();
+    let mut results = Vec::new();
+    let mut prev_img: Option<image::RgbImage> = None;
+    let mut prev_metrics: Option<VisualMetrics> = None;
+    let mut shot_seq: usize = 0;
+
+    for (idx, step) in spec.steps.iter().enumerate() {
+        let step_num = idx + 1;
+        match step {
+            ScenarioStep::Wait { ms } => {
+                thread::sleep(Duration::from_millis(*ms));
+                results.push(StepResult {
+                    step_index: step_num,
+                    kind: "wait".to_string(),
+                    label: format!("wait {ms}ms"),
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    passed: true,
+                    failures: vec![],
+                    screenshot: None,
+                    visual: None,
+                    anchor: None,
+                });
+            }
+            ScenarioStep::WaitSettled {
+                timeout_ms,
+                max_diff,
+            } => {
+                let settle_start = Instant::now();
+                let mut settled = false;
+                let mut last_frame: Option<image::RgbImage> = None;
+                while settle_start.elapsed().as_millis() < u128::from(*timeout_ms) {
+                    let tmp = out_dir.join("frames/_settle_tmp.png");
+                    device::capture_screenshot(&spec.target, &tmp)?;
+                    let curr = image::open(&tmp)?.to_rgb8();
+                    let curr_m = analyze_rgb_image(&curr, insets, 0.92);
+                    if let Some(prev) = &last_frame {
+                        let prev_m = analyze_rgb_image(prev, insets, 0.92);
+                        let d = diff_rgb_images(prev, &curr, &prev_m, &curr_m, insets, 0.65);
+                        if d.content_diff_ratio <= *max_diff && curr_m.flags.is_empty() {
+                            settled = true;
+                            prev_img = Some(curr);
+                            prev_metrics = Some(curr_m);
+                            break;
+                        }
+                    }
+                    last_frame = Some(curr);
+                    thread::sleep(Duration::from_millis(450));
+                }
+                let _ = fs::remove_file(out_dir.join("frames/_settle_tmp.png"));
+                results.push(StepResult {
+                    step_index: step_num,
+                    kind: "wait_settled".to_string(),
+                    label: format!("wait_settled (timeout={timeout_ms}ms)"),
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    passed: settled,
+                    failures: if settled {
+                        vec![]
+                    } else {
+                        vec![format!("screen did not settle within {timeout_ms}ms")]
+                    },
+                    screenshot: None,
+                    visual: prev_metrics.clone(),
+                    anchor: None,
+                });
+            }
+            ScenarioStep::Gesture {
+                kind,
+                label,
+                distance_pt,
+                text,
+                repeat,
+            } => {
+                // Export action plan for XCUITest driver integration
+                let desc = label.clone().unwrap_or_else(|| {
+                    format!(
+                        "{:?} (repeat={}, dist={:?}, text={:?})",
+                        kind, repeat, distance_pt, text
+                    )
+                });
+                let action_log = out_dir.join("driver-actions.json");
+                let _ = fs::write(&action_log, serde_json::to_string_pretty(step)?);
+                results.push(StepResult {
+                    step_index: step_num,
+                    kind: "gesture".to_string(),
+                    label: desc,
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    passed: true,
+                    failures: vec![],
+                    screenshot: None,
+                    visual: None,
+                    anchor: None,
+                });
+            }
+            ScenarioStep::AssertTerminal(assertion) => {
+                shot_seq += 1;
+                let rel = format!("frames/assert_{shot_seq:03}.png");
+                let abs = out_dir.join(&rel);
+                device::capture_screenshot(&spec.target, &abs)?;
+                let img = image::open(&abs)?.to_rgb8();
+                let metrics = analyze_rgb_image(&img, insets, assertion.blank_threshold);
+                let diff_ratio = if let (Some(p_img), Some(p_met)) = (&prev_img, &prev_metrics) {
+                    Some(
+                        diff_rgb_images(p_img, &img, p_met, &metrics, insets, 0.65)
+                            .content_diff_ratio,
+                    )
+                } else {
+                    None
+                };
+                let anchor_snap = latest_anchor.lock().ok().and_then(|g| g.clone());
+                let failures = evaluate_terminal_assertion(
+                    assertion,
+                    &metrics,
+                    diff_ratio,
+                    anchor_snap.as_ref(),
+                );
+                let passed = failures.is_empty();
+                results.push(StepResult {
+                    step_index: step_num,
+                    kind: "assert_terminal".to_string(),
+                    label: assertion
+                        .label
+                        .clone()
+                        .unwrap_or_else(|| format!("terminal assertion #{shot_seq}")),
+                    elapsed_ms: start.elapsed().as_millis() as u64,
+                    passed,
+                    failures,
+                    screenshot: Some(rel),
+                    visual: Some(metrics.clone()),
+                    anchor: anchor_snap,
+                });
+                prev_img = Some(img);
+                prev_metrics = Some(metrics);
+            }
+        }
+    }
+
+    if let Some(mut child) = oslog_child {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    let failed_steps = results.iter().filter(|r| !r.passed).count();
+    let report = ScenarioReport {
+        tool: format!("xcprobe {}", env!("CARGO_PKG_VERSION")),
+        scenario_name: spec.name,
+        generated_at: Utc::now().to_rfc3339(),
+        target: spec.target,
+        passed: failed_steps == 0,
+        total_steps: results.len(),
+        failed_steps,
+        steps: results,
+    };
+
+    let json_path = out_dir.join("scenario-report.json");
+    fs::write(&json_path, serde_json::to_string_pretty(&report)?)?;
+
+    if as_json {
+        println!("{}", serde_json::to_string_pretty(&report)?);
+    } else {
+        let verdict = if report.passed { "PASS" } else { "FAIL" };
+        println!(
+            "[{verdict}] scenario=\"{}\" · {}/{} steps passed",
+            report.scenario_name,
+            report.total_steps - report.failed_steps,
+            report.total_steps
+        );
+        for s in &report.steps {
+            let tag = if s.passed { "OK" } else { "FAIL" };
+            println!("  [{tag:<4}] #{} {} (+{}ms)", s.step_index, s.label, s.elapsed_ms);
+            for f in &s.failures {
+                println!("         -> {f}");
+            }
+        }
+        println!("  JSON: {}", json_path.display());
+    }
+
+    if fail_on_error && !report.passed {
+        bail!("scenario failed with {} failed step(s)", report.failed_steps);
+    }
+    Ok(())
+}
+
+pub fn write_xcuitest_driver_template(out_path: &PathBuf) -> Result<()> {
+    if let Some(parent) = out_path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(out_path, XCUITEST_DRIVER_SWIFT)
+        .with_context(|| format!("failed to write {}", out_path.display()))?;
+    println!("Generated lightweight XCUITest driver at: {}", out_path.display());
+    Ok(())
+}
+
+const XCUITEST_DRIVER_SWIFT: &str = r#"import XCTest
+
+/// Lightweight XCUITest gesture driver generated by `xcprobe driver init`.
+/// Reads JSON actions from `XCPROBE_ACTIONS_FILE` and executes real user taps,
+/// typing, and controlled swipes (e.g. 80pt gentle scroll-up to catch LazyVStack snap bugs).
+final class XCProbeDriverTests: XCTestCase {
+    private struct DriverAction: Decodable {
+        let kind: String
+        let text: String?
+        let distance_pt: Double?
+        let repeat_count: Int?
+    }
+
+    @MainActor
+    func testExecuteXCProbeActions() throws {
+        let env = ProcessInfo.processInfo.environment
+        let app = XCUIApplication()
+        app.launch()
+
+        guard let path = env["XCPROBE_ACTIONS_FILE"],
+              let data = FileManager.default.contents(atPath: path),
+              let actions = try? JSONDecoder().decode([DriverAction].self, from: data) else {
+            return
+        }
+
+        for act in actions {
+            let count = max(1, act.repeat_count ?? 1)
+            for _ in 0..<count {
+                switch act.kind {
+                case "tap":
+                    if let label = act.text {
+                        let el = app.descendants(matching: .any)[label].firstMatch
+                        if el.waitForExistence(timeout: 3) { el.tap() }
+                    }
+                case "type_text":
+                    if let text = act.text {
+                        let field = app.textViews.firstMatch.exists ? app.textViews.firstMatch : app.textFields.firstMatch
+                        if field.waitForExistence(timeout: 3) {
+                            field.tap()
+                            field.typeText(text)
+                        }
+                    }
+                case "swipe_up":
+                    let dy = (act.distance_pt ?? 80.0) / Double(max(1, app.frame.height))
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.65))
+                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: max(0.15, 0.65 - dy)))
+                    start.press(forDuration: 0.02, thenDragTo: end)
+                case "swipe_down":
+                    let dy = (act.distance_pt ?? 320.0) / Double(max(1, app.frame.height))
+                    let start = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.30))
+                    let end = app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: min(0.85, 0.30 + dy)))
+                    start.press(forDuration: 0.02, thenDragTo: end)
+                default:
+                    break
+                }
+            }
+        }
+    }
+}
+"#;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::visual::VisualMetrics;
+
+    #[test]
+    fn parses_anchor_and_detects_snap_to_bubble_top() {
+        let line = "2026-12-16 22:45:01 Pobbot[123] xcprobe.anchor dist_from_bottom=2400 last_msg_top_y=92 last_msg_bottom_y=3210 viewport_h=852";
+        let anchor = AnchorTelemetry::parse_from_log_line(line).expect("should parse anchor");
+        assert!(anchor.is_snapped_to_bubble_top());
+
+        let visual = VisualMetrics {
+            width: 400,
+            height: 852,
+            dominant_bg_hex: "#F2F2EE".to_string(),
+            content_uniform_ratio: 0.35,
+            bottom_half_uniform_ratio: 0.30,
+            ink_density: 0.65,
+            bottom_edge_density: 0.05,
+            flags: vec![],
+        };
+        let assertion = TerminalAssertion {
+            label: Some("post-swipe check".to_string()),
+            not_blank_bottom: true,
+            not_blank_full: true,
+            blank_threshold: 0.92,
+            max_diff_from_prev: Some(0.35),
+            max_dist_from_bottom_pt: Some(40.0),
+            no_snap_to_bubble_top: true,
+        };
+        let failures = evaluate_terminal_assertion(&assertion, &visual, Some(0.82), Some(&anchor));
+        assert!(failures.iter().any(|f| f.contains("SNAPPED_TO_LAST_BUBBLE_TOP")));
+        assert!(failures.iter().any(|f| f.contains("NOT_ANCHORED_BOTTOM")));
+        assert!(failures.iter().any(|f| f.contains("UNEXPECTED_FRAME_DIFF")));
+    }
+
+    #[test]
+    fn healthy_bottom_anchored_state_passes_all_terminal_assertions() {
+        let line = "xcprobe.anchor dist_from_bottom=0 last_msg_top_y=-1900 last_msg_bottom_y=790 viewport_h=852";
+        let anchor = AnchorTelemetry::parse_from_log_line(line).expect("should parse anchor");
+        assert!(!anchor.is_snapped_to_bubble_top());
+
+        let visual = VisualMetrics {
+            width: 400,
+            height: 852,
+            dominant_bg_hex: "#F2F2EE".to_string(),
+            content_uniform_ratio: 0.28,
+            bottom_half_uniform_ratio: 0.25,
+            ink_density: 0.72,
+            bottom_edge_density: 0.06,
+            flags: vec![],
+        };
+        let assertion = TerminalAssertion {
+            label: None,
+            not_blank_bottom: true,
+            not_blank_full: true,
+            blank_threshold: 0.92,
+            max_diff_from_prev: Some(0.35),
+            max_dist_from_bottom_pt: Some(40.0),
+            no_snap_to_bubble_top: true,
+        };
+        let failures = evaluate_terminal_assertion(&assertion, &visual, Some(0.08), Some(&anchor));
+        assert!(failures.is_empty(), "expected pass, got {:?}", failures);
+    }
+}

@@ -1,0 +1,32 @@
+name: "PobBot 40-Message Chat Cold-Open & Terminal Anchor Check"
+target: booted
+bundle: com.ruska.pobbot.dev
+subsystem: com.ruska.pobbot
+terminate_first: true
+env:
+  POB_V3_SCREEN: chat
+top_inset: 0.14
+bottom_inset: 0.14
+
+steps:
+  - action: wait_settled
+    timeout_ms: 8000
+    max_diff: 0.03
+
+  - action: assert_terminal
+    label: "冷启动进长会话终态：底部非空白且已停稳"
+    not_blank_bottom: true
+    not_blank_full: true
+    blank_threshold: 0.92
+    max_dist_from_bottom_pt: 40.0
+    no_snap_to_bubble_top: true
+
+  - action: wait
+    ms: 600
+
+  - action: assert_terminal
+    label: "静置 600ms 后二次终态断言：零二次跳变"
+    not_blank_bottom: true
+    not_blank_full: true
+    max_diff_from_prev: 0.05
+    no_snap_to_bubble_top: true

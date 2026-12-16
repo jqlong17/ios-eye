@@ -37,6 +37,15 @@ pub enum Commands {
         action: ChatCommand,
     },
 
+    /// Run a declarative YAML scenario (simulate user actions + terminal state assertions)
+    Run(RunScenarioArgs),
+
+    /// Generate or manage lightweight XCUITest gesture drivers
+    Driver {
+        #[command(subcommand)]
+        action: DriverCommand,
+    },
+
     /// Hardware performance tracing via xctrace (Animation Hitches / Memory)
     Perf {
         #[command(subcommand)]
@@ -212,6 +221,34 @@ pub struct ChatWatchLogArgs {
     /// Stop automatically after N seconds (0 = run until Ctrl-C)
     #[arg(long, default_value_t = 0)]
     pub duration: u64,
+}
+
+#[derive(Args, Debug)]
+pub struct RunScenarioArgs {
+    /// Path to YAML scenario file
+    pub scenario: PathBuf,
+
+    /// Output directory for step screenshots and scenario-report.json
+    #[arg(long, default_value = "xcprobe-scenario-out")]
+    pub out: PathBuf,
+
+    /// Print JSON report to stdout
+    #[arg(long)]
+    pub json: bool,
+
+    /// Exit with non-zero status if any step or terminal assertion fails
+    #[arg(long)]
+    pub fail_on_error: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum DriverCommand {
+    /// Generate a lightweight Swift XCUITest gesture driver (tap / type / swipe)
+    Init {
+        /// Destination Swift file path
+        #[arg(long, default_value = "XCProbeDriverTests.swift")]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand, Debug)]
