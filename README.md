@@ -1,49 +1,186 @@
 # xcprobe
 
-**AI-native iOS UI positioning, visual anomaly, and performance testing CLI** written in pure Rust.
+**Outcome-first, Glass-Truth iOS UI & Performance Testing CLI — written in Rust.**
 
-`xcprobe` is built for iOS engineers and AI coding agents to catch real-world UI regressions that unit tests and metric counters miss—such as **post-stream blank viewports**, **LazyVStack scroll-to-top jumps**, and **UI hitches**—with zero JVM/Node dependencies and structured JSON + self-contained HTML reports.
+> **Never produce a false-green PASS when the user still sees a bug on the screen.**
+>
+> 面向 AI Agent 与 iOS 工程师的「终态玻璃真相优先」自动化视觉与性能测试 CLI（纯 Rust，零额外 Key 默认复用宿主 AI 视觉能力）。
+
+---
+
+## Why `xcprobe`?
+
+Most UI test suites test **internal code state** (view models, flags, accessibility queries) and proudly report `PASS` — even when the user opens the app and sees:
+- a **blank viewport** right after a long AI streaming message finishes;
+- a **scroll-anchor snap** that jumps to the top of the last bubble on the first upward swipe;
+- **clipped / overlapping text** or a frozen loading spinner;
+- **UI jank / dropped frames** during high-frequency streaming.
+
+`xcprobe` flips the paradigm to **Outcome-First / Glass-Truth**:
+1. **Judge PASS/FAIL strictly from the terminal pixels & user-observable state** (not internal assumptions).
+2. **Zero-Key Host-AI Native Vision (`--oracle host`, default)**: When run by a multimodal coding agent (Antigravity, Claude Code, Cursor, etc.), `xcprobe` does **not** ask you to configure a separate `OPENAI_API_KEY` or `GEMINI_API_KEY`. It runs deterministic pixel & anchor gates first, then emits `[NEEDS_HOST_REVIEW]` + `host-review.json` so your host AI inspects the terminal screenshots directly with its built-in vision.
+3. **Reverse-Diagnose on Failure**: Pairs terminal screenshots and contrast-stretched perceptual Diff PNGs with synchronized OSLog anchor telemetry and `xctrace` performance traces.
+
+---
+
+## Key Capabilities
+
+- **OKLab Perceptual Diff + Highlight Diff PNG** (`xcprobe visual diff`)
+  - Pure-Rust OKLab Delta-E (`--perceptual-precision 0.98` ≈ Delta-E ≤ 2.0, human JND) filters subpixel anti-aliasing noise while catching real layout/content defects.
+  - Fast-path raw-byte exact-match short-circuit.
+  - Optional contrast-stretched magenta/red highlight Diff PNG (`--diff-out`).
+- **Anti-Flakiness Static Gate** (`xcprobe visual wait-static` / YAML `wait_until_static`)
+  - Polls consecutive frames until `stable_frames` consecutive pairs settle within perceptual `max_diff` and have no blank-screen anomalies — eliminating brittle `sleep()` hacks.
+- **Chat Positioning & Blanking Probe** (`xcprobe chat probe-position` / `watch-log`)
+  - Continuously samples a live chat screen to detect `BLANK_FULL_CONTENT`, `BLANK_AT_BOTTOM`, `BLANK_TO_CONTENT_SNAP`, `SUDDEN_FULL_JUMP`, and `SNAPPED_TO_LAST_BUBBLE_TOP`.
+  - Generates JSON + visual HTML filmstrip reports.
+- **Declarative YAML Scenarios** (`xcprobe run <scenario.yaml>`)
+  - Combines `wait_until_static`, `assert_terminal` (pixel + OSLog `xcprobe.anchor` + `ai_assert` / `ai_no_defects`), and automatic Diff PNG export on unexpected jumps.
+- **Host-AI Vision Protocol + Headless CI Fallback** (`--oracle host` | `--oracle api`)
+  - Ships with [`SKILL.md`](./SKILL.md) so host AI agents automatically inspect `host-review.json` PNGs before declaring final `PASS`.
+  - Supports `--oracle api` (`XCPROBE_VLM_API_KEY`, `GEMINI_API_KEY`, or `OPENAI_API_KEY`) for unattended CI pipelines.
+- **Hardware Performance Tracing** (`xcprobe perf trace`)
+  - Wraps `xcrun xctrace` with platform-aware template selection (`Time Profiler` on Simulator, `Animation Hitches` on physical iOS devices).
+
+---
+
+## Requirements
+
+- macOS with Xcode Command Line Tools (`xcrun simctl`, `xcrun devicectl`, `xcrun xctrace`)
+- Rust toolchain (`cargo` 1.85+ / Edition 2024)
+
+## Installation
+
+```bash
+git clone https://github.com/jqlong17/xcprobe.git
+cd xcprobe
+cargo build --release
+ln -sf "$(pwd)/target/release/xcprobe" ~/.cargo/bin/xcprobe
+```
+
+Verify your environment:
+
+```bash
+xcprobe doctor
+xcprobe device list
+```
+
+---
+
+## Quickstart
+
+### 1. Wait until the Simulator screen settles & check for blanking
+
+```bash
+xcprobe visual wait-static --timeout-ms 5000
+xcprobe visual check
+```
+
+### 2. Perceptual OKLab diff with contrast-stretched Diff PNG
+
+```bash
+xcprobe visual diff before.png after.png \
+  --perceptual-precision 0.98 \
+  --diff-out diff.png
+```
+
+### 3. Zero-key Host-AI semantic visual assertion
+
+```bash
+xcprobe visual ai-assert \
+  --prompt "The latest chat bubble is fully visible above the composer with no blank area or clipped text"
+```
+
+In default `--oracle host` mode, `xcprobe` captures the terminal PNG and prints a `[NEEDS_HOST_REVIEW]` packet for your host AI agent to inspect directly — **no API key needed**.
+
+In headless CI (without a host agent), pass `--oracle api`:
+
+```bash
+GEMINI_API_KEY=... xcprobe visual ai-no-defects --oracle api --fail-on-error
+```
+
+### 4. Declarative YAML scenario (`xcprobe run`)
+
+```yaml
+name: "Chat Cold-Open & Terminal Anchor Check"
+target: booted
+bundle: com.example.myapp
+subsystem: com.example.myapp
+terminate_first: true
+top_inset: 0.14
+bottom_inset: 0.14
+
+steps:
+  - action: wait_until_static
+    timeout_ms: 8000
+    interval_ms: 300
+    max_diff: 0.005
+    perceptual_precision: 0.98
+    stable_frames: 2
+
+  - action: assert_terminal
+    label: "Terminal chat state: anchored at bottom, non-blank, zero visual defects"
+    not_blank_bottom: true
+    not_blank_full: true
+    max_dist_from_bottom_pt: 40.0
+    no_snap_to_bubble_top: true
+    ai_assert: "The last message bubble is fully rendered above the composer with no large blank region or overlapping text"
+
+  - action: wait
+    ms: 600
+
+  - action: assert_terminal
+    label: "No delayed jump after 600ms idle"
+    max_diff_from_prev: 0.01
+    ai_no_defects: true
+```
+
+Run it:
+
+```bash
+xcprobe run examples/pobbot-chat-vlm.yaml --out /tmp/xcprobe-out --fail-on-error
+```
+
+### 5. Live chat positioning probe (filmstrip + HTML report)
+
+```bash
+xcprobe chat probe-position \
+  --bundle com.example.myapp \
+  --subsystem com.example.myapp \
+  --duration 15 \
+  --interval-ms 500 \
+  --out ./reports/chat-probe \
+  --fail-on-anomaly
+```
+
+---
 
 ## Command Groups
 
-```text
-xcprobe
-├── doctor               Check Xcode, simctl, devicectl, xctrace, and booted simulators
-├── device               Manage iOS simulators and devices
-│   ├── list             List available simulators (JSON or table)
-│   └── boot             Boot a simulator by name or UDID
-├── visual               Pure-Rust visual ground-truth analysis
-│   ├── check            Detect BLANK_AT_BOTTOM / BLANK_FULL_CONTENT on live screen or PNG
-│   └── diff             Compare two frames for BLANK_TO_CONTENT_SNAP or SUDDEN_FULL_JUMP
-├── chat                 Chat & streaming UI positioning test suite
-│   ├── probe-position   Sample live frames + OSLog, detect blanking/jumps, output HTML + JSON
-│   └── watch-log        Stream filtered OSLog telemetry (e.g. ChatPerf)
-└── perf                 [v0.2 Roadmap] xcrun xctrace Animation Hitches & Memory trace parser
-```
+| Group | Subcommands | Purpose |
+| --- | --- | --- |
+| `doctor` | `xcprobe doctor` | Verify `xcrun`, `simctl`, `devicectl`, `xctrace` readiness |
+| `device` | `list`, `boot` | Discover & boot iOS Simulators / physical devices |
+| `visual` | `check`, `diff`, `wait-static`, `ai-assert`, `ai-no-defects` | Pixel ground-truth, OKLab perceptual diff, static gate, Host-AI / VLM oracle |
+| `chat` | `probe-position`, `watch-log` | Continuous chat blanking / scroll-jump probe & OSLog stream |
+| `run` | `xcprobe run <file.yaml>` | Execute declarative Act + Terminal-Assert scenarios |
+| `driver` | `init` | Generate lightweight Swift XCUITest gesture driver template |
+| `perf` | `trace` | Record & gate Instruments traces via `xctrace` |
 
-## Quick Start
-
-```bash
-# 1. Build
-cargo build --release
-
-# 2. Check environment
-xcprobe doctor
-
-# 3. Probe a live chat screen for 15s (captures screenshots + OSLog + HTML/JSON report)
-xcprobe chat probe-position \
-  --target booted \
-  --subsystem com.example.mychatapp \
-  --duration 15 \
-  --interval-ms 500 \
-  --out ./xcprobe-report
-
-# 4. Check a single PNG screenshot for bottom blanking (AI-friendly JSON)
-xcprobe visual check --file ./screenshot.png --json
-```
+---
 
 ## Roadmap
 
-- **v0.1 (Current)**: Grouped CLI framework, `doctor`, `device`, `visual check/diff`, `chat probe-position` (blanking & jump detection + HTML/JSON report + OSLog capture).
-- **v0.2**: `perf trace` (`xcrun xctrace` Animation Hitches + Allocations XML parser) & physical device support via `xcrun devicectl`.
-- **v0.3**: Embedded lightweight Swift XCUITest driver for YAML-driven tap/type/scroll scenarios.
+- [x] Grouped Rust CLI (`doctor`, `device`, `visual`, `chat`, `run`, `driver`, `perf`)
+- [x] Pure-Rust OKLab perceptual Delta-E diff & contrast-stretched highlight Diff PNG
+- [x] Anti-flakiness `wait-static` terminal settle gate
+- [x] Zero-key Host-AI Vision protocol (`NEEDS_HOST_REVIEW` + `host-review.json` + `SKILL.md`) with headless CI `--oracle api` fallback
+- [ ] **Black-Box Flight Recorder**: automatically harvest `.ips` crash reports, OSLog slices, and Diff PNGs into a single HTML/Markdown post-mortem bundle on any `FAIL`
+- [ ] **Zero-XCUITest Simulator Touch Injection**: lightweight Swift `DTUHID` helper (Xcode 27 / iOS 26+) for instant `tap` / `swipe` / `scroll` without building an XCUITest runner
+- [ ] **Real-Device Lightweight Swift HTTP Runner**: minimal `XCPointerEventPath` gesture & Accessibility tree daemon for physical iPhones
+
+---
+
+## License
+
+MIT — see [LICENSE](./LICENSE).
