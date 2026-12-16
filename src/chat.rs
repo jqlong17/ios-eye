@@ -223,6 +223,10 @@ pub fn run_probe_position(args: ChatProbeArgs) -> Result<()> {
         }
     }
 
+    if args.fail_on_anomaly && !report.passed {
+        std::process::exit(2);
+    }
+
     Ok(())
 }
 

@@ -177,6 +177,10 @@ pub struct ChatProbeArgs {
     /// Print JSON summary to stdout
     #[arg(long)]
     pub json: bool,
+
+    /// Exit with non-zero status code (2) if any positioning anomaly is detected
+    #[arg(long)]
+    pub fail_on_anomaly: bool,
 }
 
 #[derive(Args, Debug)]
@@ -200,13 +204,41 @@ pub struct ChatWatchLogArgs {
 
 #[derive(Subcommand, Debug)]
 pub enum PerfCommand {
-    /// Record an Instruments trace (Animation Hitches / Allocations) via xcrun xctrace [roadmap v0.2]
-    Trace {
-        /// Bundle ID or running process name
-        #[arg(long)]
-        bundle: String,
-        /// Duration in seconds
-        #[arg(long, default_value_t = 15)]
-        duration: u64,
-    },
+    /// Record an Instruments trace (Animation Hitches / Allocations) via xcrun xctrace
+    Trace(PerfTraceArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct PerfTraceArgs {
+    /// Target simulator UDID or "booted"
+    #[arg(long, default_value = "booted")]
+    pub target: String,
+
+    /// Bundle ID to attach/launch (e.g. com.ruska.pobbot.dev)
+    #[arg(long)]
+    pub bundle: String,
+
+    /// Instruments template name
+    #[arg(long, default_value = "Animation Hitches")]
+    pub template: String,
+
+    /// Recording duration in seconds
+    #[arg(long, default_value_t = 10)]
+    pub duration: u64,
+
+    /// Max allowed hitch time ratio in ms/s before failing gate
+    #[arg(long, default_value_t = 5.0)]
+    pub max_hitch_ms_per_sec: f64,
+
+    /// Output directory for .trace and perf-report.json
+    #[arg(long, default_value = "xcprobe-perf")]
+    pub out: PathBuf,
+
+    /// Output JSON to stdout
+    #[arg(long)]
+    pub json: bool,
+
+    /// Exit with non-zero code (2) if hitch ratio exceeds threshold
+    #[arg(long)]
+    pub fail_on_hitch: bool,
 }

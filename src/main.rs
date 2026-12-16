@@ -2,6 +2,7 @@ mod chat;
 mod cli;
 mod device;
 mod doctor;
+mod perf;
 mod report;
 mod visual;
 
@@ -82,12 +83,7 @@ fn main() -> Result<()> {
         },
 
         Commands::Perf { action } => match action {
-            PerfCommand::Trace { bundle, duration } => {
-                println!(
-                    "xcprobe perf trace (bundle={bundle}, duration={duration}s) is scheduled for v0.2 (xcrun xctrace Animation Hitches + Allocations XML parser)."
-                );
-                Ok(())
-            }
+            PerfCommand::Trace(args) => perf::run_perf_trace(args),
         },
     }
 }
