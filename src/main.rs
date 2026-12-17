@@ -3,6 +3,7 @@ mod cli;
 mod device;
 mod doctor;
 mod flight_recorder;
+mod matrix;
 mod oracle_vlm;
 mod perf;
 mod report;
@@ -13,8 +14,8 @@ mod visual;
 use anyhow::Result;
 use clap::Parser;
 use cli::{
-    AppCommand, ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, OracleModeArg,
-    PerfCommand, PostTouchArgs, TouchCommand, VisualCommand,
+    AppCommand, ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, MatrixCommand,
+    OracleModeArg, PerfCommand, PostTouchArgs, TouchCommand, VisualCommand,
 };
 use std::path::PathBuf;
 use visual::ContentInsets;
@@ -357,6 +358,23 @@ fn main() -> Result<()> {
                 args.fail_on_error,
             )
         }
+
+        Commands::Matrix { action } => match action {
+            MatrixCommand::Run {
+                matrix,
+                out,
+                runner_url,
+                json,
+                fail_on_error,
+            } => matrix::run_matrix_file(
+                &matrix,
+                &out,
+                runner_url.as_deref(),
+                json,
+                fail_on_error,
+            ),
+            MatrixCommand::Init { out } => matrix::write_matrix_template(&out),
+        },
 
         Commands::Touch { action } => match action {
             TouchCommand::Tap {

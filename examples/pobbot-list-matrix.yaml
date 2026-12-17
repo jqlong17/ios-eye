@@ -1,0 +1,38 @@
+name: "PobBot 列表页与进会话 3 量级性能压测矩阵 (2 / 20 / 200)"
+target: booted
+bundle: com.ruska.pobbot.dev
+top_inset: 0.14
+bottom_inset: 0.14
+
+setup_cmd: "python3 /Users/ruska/projects/30-platforms/ios/ios-eye/examples/seed-pobbot-matrix.py backup"
+teardown_cmd: "python3 /Users/ruska/projects/30-platforms/ios/ios-eye/examples/seed-pobbot-matrix.py restore"
+seed_cmd: "python3 /Users/ruska/projects/30-platforms/ios/ios-eye/examples/seed-pobbot-matrix.py seed --count $IOS_EYE_COUNT"
+
+tiers:
+  - name: smoke
+    count: 2
+    max_launch_ms: 8000
+    max_probe_ms: 6000
+  - name: typical
+    count: 20
+    max_launch_ms: 8000
+    max_probe_ms: 6000
+  - name: stress
+    count: 200
+    max_launch_ms: 12000
+    max_probe_ms: 8000
+
+probes:
+  - action: scroll
+    label: "list_scroll_down_x2"
+    direction: down
+    distance: 0.50
+    repeat: 2
+  - action: scroll
+    label: "list_scroll_up_x2"
+    direction: up
+    distance: 0.50
+    repeat: 2
+  - action: tap_text
+    label: "open_default_chat"
+    text: "默认助手"

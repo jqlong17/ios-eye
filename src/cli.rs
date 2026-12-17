@@ -46,6 +46,12 @@ pub enum Commands {
     /// Run a declarative YAML scenario (simulate user actions + terminal state assertions)
     Run(RunScenarioArgs),
 
+    /// Multi-tier performance stress matrix (e.g. smoke 2 x typical 20 x stress 200)
+    Matrix {
+        #[command(subcommand)]
+        action: MatrixCommand,
+    },
+
     /// Native touch/swipe/scroll injection (Simulator DTUHID zero-XCUITest, or Real-Device HTTP Runner)
     Touch {
         #[command(subcommand)]
@@ -569,6 +575,33 @@ pub enum DriverCommand {
         /// Runner base URL (default http://127.0.0.1:22087)
         #[arg(long, default_value = "http://127.0.0.1:22087")]
         runner_url: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum MatrixCommand {
+    /// Execute a multi-tier performance stress matrix YAML (seed -> launch -> probe -> scaling report)
+    Run {
+        /// Path to matrix YAML file
+        matrix: PathBuf,
+        /// Output directory for matrix-report.json / .html / .md and per-tier frames
+        #[arg(long, default_value = "ios-eye-matrix-out")]
+        out: PathBuf,
+        /// Optional Real-Device Swift HTTP Runner URL
+        #[arg(long)]
+        runner_url: Option<String>,
+        /// Print JSON report to stdout
+        #[arg(long)]
+        json: bool,
+        /// Exit non-zero if any tier fails budget or visual checks
+        #[arg(long)]
+        fail_on_error: bool,
+    },
+    /// Generate a 3-tier (2 / 20 / 200) stress matrix YAML template
+    Init {
+        /// Destination YAML path
+        #[arg(long, default_value = "stress-matrix.yaml")]
+        out: PathBuf,
     },
 }
 
