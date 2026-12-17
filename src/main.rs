@@ -52,13 +52,14 @@ fn main() -> Result<()> {
                 } else {
                     let verdict = if metrics.flags.is_empty() { "OK" } else { "ANOMALY" };
                     println!(
-                        "[{verdict}] {}x{} · bg={} · content_blank={:.1}% · bottom_blank={:.1}% · ink={:.1}%",
+                        "[{verdict}] {}x{} · bg={} · content_blank={:.1}% · bottom_blank={:.1}% · edge={:.2}% · flat_tiles={:.0}%",
                         metrics.width,
                         metrics.height,
                         metrics.dominant_bg_hex,
                         metrics.content_uniform_ratio * 100.0,
                         metrics.bottom_half_uniform_ratio * 100.0,
-                        metrics.ink_density * 100.0
+                        metrics.content_edge_density * 100.0,
+                        metrics.flat_tile_ratio * 100.0
                     );
                     if !metrics.flags.is_empty() {
                         println!("  Flags: {}", metrics.flags.join(", "));

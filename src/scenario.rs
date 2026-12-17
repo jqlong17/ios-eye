@@ -833,7 +833,10 @@ mod tests {
             content_uniform_ratio: 0.35,
             bottom_half_uniform_ratio: 0.30,
             ink_density: 0.65,
+            content_edge_density: 0.05,
             bottom_edge_density: 0.05,
+            flat_tile_ratio: 0.15,
+            bottom_flat_tile_ratio: 0.15,
             flags: vec![],
         };
         let assertion = TerminalAssertion {
@@ -867,7 +870,10 @@ mod tests {
             content_uniform_ratio: 0.28,
             bottom_half_uniform_ratio: 0.25,
             ink_density: 0.72,
+            content_edge_density: 0.06,
             bottom_edge_density: 0.06,
+            flat_tile_ratio: 0.12,
+            bottom_flat_tile_ratio: 0.12,
             flags: vec![],
         };
         let assertion = TerminalAssertion {

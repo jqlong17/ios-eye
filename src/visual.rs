@@ -23,16 +23,22 @@ impl ContentInsets {
 pub struct VisualMetrics {
     pub width: u32,
     pub height: u32,
-    /// RGB hex of the estimated chat desk/background color
+    /// RGB hex of the estimated outer desk/background color
     pub dominant_bg_hex: String,
-    /// Fraction (0..1) of pixels in the full chat content viewport matching background
+    /// Fraction (0..1) of pixels in the full content viewport matching outer background
     pub content_uniform_ratio: f32,
-    /// Fraction (0..1) of pixels in the bottom half of the chat viewport matching background
+    /// Fraction (0..1) of pixels in the bottom half of the viewport matching outer background
     pub bottom_half_uniform_ratio: f32,
-    /// Fraction (0..1) of non-background pixels (text, borders, cards) in content viewport
+    /// Fraction (0..1) of non-outer-background pixels in content viewport
     pub ink_density: f32,
-    /// Fraction (0..1) of high-contrast edges in bottom half (distinguishes real text from solid bg)
+    /// Color-agnostic gradient/edge density across the inner content region (0..1)
+    pub content_edge_density: f32,
+    /// Fraction (0..1) of high-contrast edges in bottom half (distinguishes real text from solid bg/card)
     pub bottom_edge_density: f32,
+    /// Fraction (0..1) of inner content grid tiles with near-zero internal edge variance
+    pub flat_tile_ratio: f32,
+    /// Fraction (0..1) of bottom-half inner grid tiles with near-zero internal edge variance
+    pub bottom_flat_tile_ratio: f32,
     /// Detected visual flags for this single frame
     pub flags: Vec<String>,
 }
@@ -122,16 +128,33 @@ pub fn analyze_rgb_image(
         })
         .unwrap_or(Rgb([245, 245, 242]));
 
-    // 2. Measure uniform-background ratio & edge activity in full content and bottom half
+    // 2. Measure uniform-background ratio + color-agnostic inner gradient & tile flatness
+    // Excluding outer 8% horizontal margins prevents a blank card's own 1px border from counting as text.
+    let x_inner_start = ((w as f32) * 0.08) as u32;
+    let x_inner_end = ((w as f32) * 0.92)
+        .max((x_inner_start + 2) as f32)
+        .min(w as f32) as u32;
+    let inner_w = x_inner_end.saturating_sub(x_inner_start).max(1);
+    let inner_h = y_end.saturating_sub(y_start).max(1);
+
+    const TILE_COLS: usize = 8;
+    const TILE_ROWS: usize = 12;
+    let mut tile_total = [0_u64; TILE_COLS * TILE_ROWS];
+    let mut tile_edges = [0_u64; TILE_COLS * TILE_ROWS];
+
     let mut content_total: u64 = 0;
     let mut content_bg: u64 = 0;
     let mut bottom_total: u64 = 0;
     let mut bottom_bg: u64 = 0;
-    let mut bottom_edges: u64 = 0;
+    let mut inner_total: u64 = 0;
+    let mut inner_edges: u64 = 0;
+    let mut bottom_inner_total: u64 = 0;
+    let mut bottom_inner_edges: u64 = 0;
 
     let mut y = y_start;
     while y < y_end {
         let in_bottom = y >= y_mid;
+        let ty = (((y - y_start) as usize) * TILE_ROWS / (inner_h as usize)).min(TILE_ROWS - 1);
         let mut x = 0;
         while x < w {
             let p = img.get_pixel(x, y);
@@ -145,11 +168,37 @@ pub fn analyze_rgb_image(
                 if is_bg {
                     bottom_bg += 1;
                 }
-                if x + stride < w {
+            }
+            if x >= x_inner_start && x < x_inner_end {
+                let mut is_edge = false;
+                if x + stride < x_inner_end {
                     let right = img.get_pixel(x + stride, y);
-                    if !rgb_close(*p, *right, 22) {
-                        bottom_edges += 1;
+                    if !rgb_close(*p, *right, 18) {
+                        is_edge = true;
                     }
+                }
+                if !is_edge && y + stride < y_end {
+                    let down = img.get_pixel(x, y + stride);
+                    if !rgb_close(*p, *down, 18) {
+                        is_edge = true;
+                    }
+                }
+                inner_total += 1;
+                if is_edge {
+                    inner_edges += 1;
+                }
+                if in_bottom {
+                    bottom_inner_total += 1;
+                    if is_edge {
+                        bottom_inner_edges += 1;
+                    }
+                }
+                let tx = (((x - x_inner_start) as usize) * TILE_COLS / (inner_w as usize))
+                    .min(TILE_COLS - 1);
+                let idx = ty * TILE_COLS + tx;
+                tile_total[idx] += 1;
+                if is_edge {
+                    tile_edges[idx] += 1;
                 }
             }
             x += stride;
@@ -168,16 +217,63 @@ pub fn analyze_rgb_image(
         1.0
     };
     let ink_density = (1.0 - content_uniform_ratio).clamp(0.0, 1.0);
-    let bottom_edge_density = if bottom_total > 0 {
-        bottom_edges as f32 / bottom_total as f32
+    let content_edge_density = if inner_total > 0 {
+        inner_edges as f32 / inner_total as f32
+    } else {
+        0.0
+    };
+    let bottom_edge_density = if bottom_inner_total > 0 {
+        bottom_inner_edges as f32 / bottom_inner_total as f32
     } else {
         0.0
     };
 
+    let mut active_tiles: usize = 0;
+    let mut flat_tiles: usize = 0;
+    let mut bottom_active_tiles: usize = 0;
+    let mut bottom_flat_tiles: usize = 0;
+    for row in 0..TILE_ROWS {
+        let in_bottom_row = row >= TILE_ROWS / 2;
+        for col in 0..TILE_COLS {
+            let idx = row * TILE_COLS + col;
+            let tot = tile_total[idx];
+            if tot == 0 {
+                continue;
+            }
+            let edge_ratio = tile_edges[idx] as f32 / tot as f32;
+            let is_flat = edge_ratio < 0.008;
+            active_tiles += 1;
+            if is_flat {
+                flat_tiles += 1;
+            }
+            if in_bottom_row {
+                bottom_active_tiles += 1;
+                if is_flat {
+                    bottom_flat_tiles += 1;
+                }
+            }
+        }
+    }
+    let flat_tile_ratio = if active_tiles > 0 {
+        flat_tiles as f32 / active_tiles as f32
+    } else {
+        1.0
+    };
+    let bottom_flat_tile_ratio = if bottom_active_tiles > 0 {
+        bottom_flat_tiles as f32 / bottom_active_tiles as f32
+    } else {
+        1.0
+    };
+
     let mut flags = Vec::new();
-    if content_uniform_ratio >= (blank_threshold + 0.03).min(0.98) {
+    let uniform_full_blank = content_uniform_ratio >= (blank_threshold + 0.03).min(0.98);
+    // Color-agnostic blank card / empty sheet detection (e.g. #FFFFFF blank card on #E4E6E1 desk)
+    let texture_full_blank = flat_tile_ratio >= 0.85 && content_edge_density < 0.008;
+    if uniform_full_blank || texture_full_blank {
         flags.push("BLANK_FULL_CONTENT".to_string());
-    } else if bottom_half_uniform_ratio >= blank_threshold && bottom_edge_density < 0.006 {
+    } else if (bottom_half_uniform_ratio >= blank_threshold || bottom_flat_tile_ratio >= 0.85)
+        && bottom_edge_density < 0.006
+    {
         flags.push("BLANK_AT_BOTTOM".to_string());
     }
 
@@ -188,7 +284,10 @@ pub fn analyze_rgb_image(
         content_uniform_ratio,
         bottom_half_uniform_ratio,
         ink_density,
+        content_edge_density,
         bottom_edge_density,
+        flat_tile_ratio,
+        bottom_flat_tile_ratio,
         flags,
     }
 }
@@ -692,5 +791,77 @@ mod tests {
         write_contrast_diff_png(&a, &b, ContentInsets::clamped(0.1, 0.1), 0.98, &out).unwrap();
         assert!(out.exists());
         let _ = std::fs::remove_file(out);
+    }
+
+    #[test]
+    fn detects_blank_white_card_inside_sage_desk() {
+        // Exact PobBot 837KB note bug: #E4E6E1 desk + #FFFFFF empty card with 1px border, zero text
+        let desk = Rgb([0xE4, 0xE6, 0xE1]);
+        let border = Rgb([0xD4, 0xD6, 0xD1]);
+        let paper = Rgb([0xFF, 0xFF, 0xFF]);
+        let mut img = solid_img(390, 844, desk);
+        for y in 90..760 {
+            for x in 12..378 {
+                let is_border = x == 12 || x == 377 || y == 90 || y == 759;
+                img.put_pixel(x, y, if is_border { border } else { paper });
+            }
+        }
+        let metrics = analyze_rgb_image(&img, ContentInsets::clamped(0.14, 0.14), 0.92);
+        assert!(
+            metrics.flags.contains(&"BLANK_FULL_CONTENT".to_string()),
+            "expected BLANK_FULL_CONTENT on pure-white empty card inside sage desk, got {:?}",
+            metrics
+        );
+        assert!(metrics.flat_tile_ratio >= 0.85);
+        assert!(metrics.content_edge_density < 0.008);
+    }
+
+    #[test]
+    fn detects_blank_dark_card_inside_black_desk() {
+        let desk = Rgb([0x00, 0x00, 0x00]);
+        let card = Rgb([0x1C, 0x1C, 0x1E]);
+        let mut img = solid_img(390, 844, desk);
+        for y in 90..760 {
+            for x in 14..376 {
+                img.put_pixel(x, y, card);
+            }
+        }
+        let metrics = analyze_rgb_image(&img, ContentInsets::clamped(0.14, 0.14), 0.92);
+        assert!(
+            metrics.flags.contains(&"BLANK_FULL_CONTENT".to_string()),
+            "expected BLANK_FULL_CONTENT on dark empty card, got {:?}",
+            metrics
+        );
+    }
+
+    #[test]
+    fn detects_bottom_blank_inside_white_card() {
+        // White card fills viewport, top half has dense text strokes, bottom half is empty white void
+        let desk = Rgb([0xE4, 0xE6, 0xE1]);
+        let paper = Rgb([0xFF, 0xFF, 0xFF]);
+        let ink = Rgb([0x22, 0x22, 0x22]);
+        let mut img = solid_img(300, 600, desk);
+        for y in 60..540 {
+            for x in 12..288 {
+                img.put_pixel(x, y, paper);
+            }
+        }
+        // Text lines only in top half (y: 100..260)
+        for y in 100..260 {
+            if y % 14 < 5 {
+                for x in 36..264 {
+                    if x % 6 < 3 {
+                        img.put_pixel(x, y, ink);
+                    }
+                }
+            }
+        }
+        let metrics = analyze_rgb_image(&img, ContentInsets::clamped(0.14, 0.14), 0.92);
+        assert!(
+            metrics.flags.contains(&"BLANK_AT_BOTTOM".to_string()),
+            "expected BLANK_AT_BOTTOM on half-empty white card, got {:?}",
+            metrics
+        );
+        assert!(metrics.bottom_flat_tile_ratio >= 0.85);
     }
 }
