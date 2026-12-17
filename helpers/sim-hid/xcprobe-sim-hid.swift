@@ -156,6 +156,40 @@ func sendDigitizerEvent(conn: xpc_connection_t, nx: Double, ny: Double, eventTyp
     xpc_connection_send_message(conn, env)
 }
 
+func sendKeyEvent(conn: xpc_connection_t, usageCode: UInt64, down: Bool) {
+    let payload = xpc_dictionary_create(nil, nil, 0)
+    xpc_dictionary_set_uint64(payload, "usageCode", usageCode)
+    xpc_dictionary_set_uint64(payload, "state", down ? 1 : 2) // 1=down, 2=up
+
+    let env = xpc_dictionary_create(nil, nil, 0)
+    xpc_dictionary_set_string(env, "messageType", "IndigoKeyboardButtonEvent")
+    xpc_dictionary_set_bool(env, "isBarrier", false)
+    xpc_dictionary_set_string(env, "featureIdentifier", kServiceName)
+    xpc_dictionary_set_value(env, "payload", payload)
+
+    xpc_connection_send_message(conn, env)
+}
+
+func usageCodeForKey(_ name: String) -> UInt64? {
+    switch name.lowercased() {
+    case "return", "enter": return 40
+    case "escape", "esc": return 41
+    case "backspace", "delete": return 42
+    case "tab": return 43
+    case "space": return 44
+    case "right": return 79
+    case "left": return 80
+    case "down": return 81
+    case "up": return 82
+    case "a": return 4
+    case "c": return 6
+    case "v": return 25
+    case "x": return 27
+    case "z": return 29
+    default: return UInt64(name)
+    }
+}
+
 func drain(conn: xpc_connection_t) {
     let sem = DispatchSemaphore(value: 0)
     xpc_connection_send_barrier(conn) {
@@ -220,6 +254,39 @@ case "swipe":
     drain(conn: conn)
     print("{\"ok\":true,\"action\":\"swipe\",\"from\":[\(x1),\(y1)],\"to\":[\(x2),\(y2)],\"duration_ms\":\(durationMs)}")
 
+case "key":
+    guard args.count >= 4 else {
+        fail("usage: xcprobe-sim-hid key <target> <return|escape|backspace|tab|space|up|down|left|right|code>")
+    }
+    let keyName = args[3]
+    guard let code = usageCodeForKey(keyName) else {
+        fail("unknown key '\(keyName)'")
+    }
+    let dev = findSimDevice(target: args[2])
+    let conn = connectDTUHID(device: dev)
+    sendKeyEvent(conn: conn, usageCode: code, down: true)
+    usleep(35_000)
+    sendKeyEvent(conn: conn, usageCode: code, down: false)
+    drain(conn: conn)
+    print("{\"ok\":true,\"action\":\"key\",\"key\":\"\(keyName)\",\"usage_code\":\(code)}")
+
+case "paste":
+    // Sends Cmd+V (LeftGUI=227 + V=25) so Simulator pastes UTF-8/Chinese text loaded via `simctl pbcopy`
+    guard args.count >= 3 else {
+        fail("usage: xcprobe-sim-hid paste <target>")
+    }
+    let dev = findSimDevice(target: args[2])
+    let conn = connectDTUHID(device: dev)
+    sendKeyEvent(conn: conn, usageCode: 227, down: true) // LeftGUI (Cmd) down
+    usleep(30_000)
+    sendKeyEvent(conn: conn, usageCode: 25, down: true)  // V down
+    usleep(35_000)
+    sendKeyEvent(conn: conn, usageCode: 25, down: false) // V up
+    usleep(30_000)
+    sendKeyEvent(conn: conn, usageCode: 227, down: false) // LeftGUI (Cmd) up
+    drain(conn: conn)
+    print("{\"ok\":true,\"action\":\"paste\"}")
+
 default:
-    fail("unknown command '\(cmd)' (expected tap or swipe)")
+    fail("unknown command '\(cmd)' (expected tap, swipe, key, or paste)")
 }

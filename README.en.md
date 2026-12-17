@@ -167,12 +167,13 @@ ios-eye chat probe-position \
 | --- | --- | --- |
 | `doctor` | `ios-eye doctor` | Verify `xcrun`, `simctl`, `devicectl`, `xctrace` readiness |
 | `device` | `list`, `boot` | Discover & boot iOS Simulators / physical devices |
-| `app` | `launch <bundle> --wait-ready` | Launch app and wait until first frame settles & is non-blank |
-| `visual` | `check`, `diff`, `wait-static`, `ai-assert`, `ai-no-defects` | Color-agnostic blank-card detection (`--save`, `--image`), OKLab perceptual diff, static gate, Host-AI vision oracle |
+| `app` | `launch`, `logs` | Launch app with readiness gate (`--relaunch --wait-ready`) & stream filtered OSLog |
+| `visual` | `check`, `diff`, `wait-static`, `ai-assert`, `ai-no-defects` | Color-agnostic blank-card detection (non-zero exit on anomaly, `--save`/`--image`), OKLab diff, static gate, Host-AI oracle |
+| `ui` | `inspect` | Recognize visible on-screen text & normalized `(nx, ny)` coordinates via macOS Vision OCR |
 | `chat` | `probe-position`, `watch-log` | Continuous chat blanking / scroll-jump probe & OSLog stream |
-| `run` | `ios-eye run <file.yaml>` | Execute declarative Act + Terminal-Assert scenarios |
+| `run` | `ios-eye run <file.yaml>` | Execute declarative Act + Terminal-Assert scenarios (`--log-filter` + `APP_CRASHED` monitor) |
 | `matrix` | `run`, `init` | Multi-tier performance stress matrix (`smoke 2 × typical 20 × stress 200`) with fixture seeding & scaling degradation report |
-| `touch` | `tap`, `tap-text`, `swipe`, `scroll` | Zero-XCUITest Simulator DTUHID or Real-Device HTTP Runner touch; Vision OCR `tap-text`, reading-direction `scroll`, and `--wait-static`/`--save`/`--check` |
+| `touch` | `tap`, `tap-text`, `type`, `key`, `swipe`, `scroll` | Zero-XCUITest Simulator DTUHID or Real-Device Runner; UTF-8/Chinese `type`, `key`, Vision OCR `tap-text`, reading-direction `scroll`, `--wait-static`/`--save`/`--check` |
 | `driver` | `init`, `status`, `hierarchy` | Export & query the zero-dependency Swift Real-Device HTTP Runner |
 | `perf` | `trace` | Record & gate Instruments traces via `xctrace` |
 

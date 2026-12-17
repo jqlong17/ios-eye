@@ -257,6 +257,9 @@ pub struct ScenarioReport {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub postmortem_md: Option<String>,
     pub crashes_found: usize,
+    pub app_crashed: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty", default)]
+    pub matched_logs: Vec<String>,
     pub steps: Vec<StepResult>,
 }
 
@@ -321,6 +324,7 @@ pub fn run_scenario_file(
     out_dir: &Path,
     oracle_mode: OracleMode,
     runner_url: Option<&str>,
+    log_filter: Option<&str>,
     as_json: bool,
     fail_on_error: bool,
 ) -> Result<()> {
@@ -510,56 +514,12 @@ pub fn run_scenario_file(
                             // Finger drags top->bottom == reading scroll up
                             touch::scroll(&spec.target, "up", dist_ratio, 280, runner_url)
                         }
-                        GestureKind::TypeText => {
-                            if let Some(base) = runner_url {
-                                let url = format!("{}/inputText", base.trim_end_matches('/'));
-                                let payload = serde_json::json!({
-                                    "text": text.as_deref().unwrap_or(""),
-                                    "typingSpeed": 60
-                                });
-                                Command::new("curl")
-                                    .args([
-                                        "-sS",
-                                        "--fail",
-                                        "-X",
-                                        "POST",
-                                        "-H",
-                                        "Content-Type: application/json",
-                                        "-d",
-                                        &payload.to_string(),
-                                        &url,
-                                    ])
-                                    .status()
-                                    .map_err(anyhow::Error::from)
-                                    .and_then(|st| {
-                                        if st.success() {
-                                            Ok(touch::TouchResult {
-                                                backend: format!("http-runner({base})"),
-                                                action: "type_text".to_string(),
-                                                ok: true,
-                                                detail: "ok".to_string(),
-                                                matched_text: None,
-                                                settled: None,
-                                                saved_screenshot: None,
-                                                visual: None,
-                                            })
-                                        } else {
-                                            bail!("runner /inputText failed")
-                                        }
-                                    })
-                            } else {
-                                Ok(touch::TouchResult {
-                                    backend: "sim-dtuhid".to_string(),
-                                    action: "type_text".to_string(),
-                                    ok: true,
-                                    detail: "skipped (pass --runner-url for text input)".to_string(),
-                                    matched_text: None,
-                                    settled: None,
-                                    saved_screenshot: None,
-                                    visual: None,
-                                })
-                            }
-                        }
+                        GestureKind::TypeText => touch::type_text(
+                            &spec.target,
+                            text.as_deref().unwrap_or(""),
+                            false,
+                            runner_url,
+                        ),
                     };
                     if let Err(err) = res {
                         gesture_failures.push(format!("GESTURE_FAILED: {err}"));
@@ -754,24 +714,46 @@ pub fn run_scenario_file(
         .lock()
         .map(|g| g.clone())
         .unwrap_or_default();
+    let matched_logs: Vec<String> = if let Some(filter) = log_filter {
+        captured_logs
+            .iter()
+            .filter(|l| l.contains(filter))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     let crashes = flight_recorder::harvest_recent_ips_crashes(
         run_started_wall,
         spec.bundle.as_deref(),
     );
+    let app_crashed = !crashes.is_empty()
+        || spec
+            .bundle
+            .as_deref()
+            .is_some_and(|b| !is_sim_app_running(&spec.target, b));
+
+    let final_status = if app_crashed || failed_steps > 0 {
+        "FAIL".to_string()
+    } else {
+        status.clone()
+    };
 
     let mut report = ScenarioReport {
         tool: format!("ios-eye {}", env!("CARGO_PKG_VERSION")),
         scenario_name: spec.name,
         generated_at: Utc::now().to_rfc3339(),
         target: spec.target,
-        status: status.clone(),
-        passed: failed_steps == 0,
+        status: final_status.clone(),
+        passed: failed_steps == 0 && !app_crashed,
         total_steps: results.len(),
         failed_steps,
         host_review_file: host_review_file.clone(),
         postmortem_html: None,
         postmortem_md: None,
         crashes_found: crashes.len(),
+        app_crashed,
+        matched_logs,
         steps: results,
     };
 
@@ -789,11 +771,13 @@ pub fn run_scenario_file(
         println!("{}", serde_json::to_string_pretty(&report)?);
     } else {
         println!(
-            "[{status}] scenario=\"{}\" · {}/{} deterministic checks passed · crashes={}",
+            "[{}] scenario=\"{}\" · {}/{} deterministic checks passed · crashes={} · app_crashed={}",
+            report.status,
             report.scenario_name,
             report.total_steps - report.failed_steps,
             report.total_steps,
-            report.crashes_found
+            report.crashes_found,
+            report.app_crashed
         );
         for s in &report.steps {
             let tag = if s.passed { "OK" } else { "FAIL" };
@@ -818,6 +802,24 @@ pub fn run_scenario_file(
         bail!("scenario failed with {} failed step(s)", report.failed_steps);
     }
     Ok(())
+}
+
+fn is_sim_app_running(target: &str, bundle: &str) -> bool {
+    let Ok(out) = Command::new("xcrun")
+        .args(["simctl", "spawn", target, "launchctl", "list"])
+        .output()
+    else {
+        return true; // don't false-alarm if launchctl unavailable
+    };
+    let text = String::from_utf8_lossy(&out.stdout);
+    // Running UIKitApplication jobs show a numeric PID (not '-') in column 0
+    for line in text.lines() {
+        if line.contains(bundle) {
+            let pid_col = line.split_whitespace().next().unwrap_or("-");
+            return pid_col != "-";
+        }
+    }
+    false
 }
 
 pub fn write_xcuitest_driver_template(out_path: &PathBuf) -> Result<()> {

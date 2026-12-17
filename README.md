@@ -167,12 +167,13 @@ ios-eye chat probe-position \
 | --- | --- | --- |
 | `doctor` | `ios-eye doctor` | 检查 `xcrun`、`simctl`、`devicectl`、`xctrace` 就绪状态 |
 | `device` | `list`、`boot` | 发现并启动 iOS 模拟器 / 查看已连真机 |
-| `app` | `launch <bundle> --wait-ready` | 拉起 App 并自动等待首帧停稳且非空白（防过渡帧吞点击） |
-| `visual` | `check`、`diff`、`wait-static`、`ai-assert`、`ai-no-defects` | 颜色无关空白/空卡片检测（`--save`、`--image`）、OKLab 感知 Diff、画面静止门控、宿主 AI 视觉裁决 |
+| `app` | `launch`、`logs` | 拉起 App 并等待首帧就绪（`--relaunch --wait-ready`）；按关键词流式采集 OSLog |
+| `visual` | `check`、`diff`、`wait-static`、`ai-assert`、`ai-no-defects` | 颜色无关空白/空卡片检测（异常默认非 0 退出码，支持 `--save`/`--image`）、OKLab 感知 Diff、画面静止门控、宿主 AI 视觉裁决 |
+| `ui` | `inspect` | 通过 macOS 原生 Vision OCR 识别屏幕全部可见文本与归一化 `(nx, ny)` 坐标 |
 | `chat` | `probe-position`、`watch-log` | 持续抓取聊天白屏/跳顶异常并生成报告、流式查看 OSLog |
-| `run` | `ios-eye run <file.yaml>` | 执行声明式「操作 + 终态断言」YAML 场景 |
+| `run` | `ios-eye run <file.yaml>` | 执行声明式「操作 + 终态断言」YAML 场景（支持 `--log-filter` 与 `APP_CRASHED` 存活监控） |
 | `matrix` | `run`、`init` | 多量级性能压测矩阵（如 `smoke 2 × typical 20 × stress 200`），自动造数、测退化倍数并出单文件对比报告 |
-| `touch` | `tap`、`tap-text`、`swipe`、`scroll` | 模拟器零 XCUITest（DTUHID）或真机 HTTP Runner 触控注入；支持 Vision OCR 按文字点击、`--wait-static`/`--save`/`--check` 组合原语与阅读方向滚动 |
+| `touch` | `tap`、`tap-text`、`type`、`key`、`swipe`、`scroll` | 模拟器零 XCUITest（DTUHID）或真机 HTTP Runner 交互；支持中英文文本输入（`pbcopy`+`Cmd+V`）、按键、Vision OCR 点击、`--wait-static`/`--save`/`--check` 与阅读方向滚动 |
 | `driver` | `init`、`status`、`hierarchy` | 导出/查询零依赖真机 Swift HTTP Runner（`XCPointerEventPath` + `AXClientSwizzler`） |
 | `perf` | `trace` | 通过 `xctrace` 录制并校验硬件性能指标 |
 

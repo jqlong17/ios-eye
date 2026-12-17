@@ -324,6 +324,177 @@ pub fn scroll(
     Ok(res)
 }
 
+/// Injects UTF-8 text (Chinese, Emoji, English) into the currently focused field.
+/// On Simulator: copies via `xcrun simctl pbcopy` + injects `Cmd+V` over DTUHID (bypasses IME issues!).
+/// On Real-Device HTTP Runner: POSTs to `/inputText`.
+pub fn type_text(
+    target: &str,
+    text: &str,
+    submit: bool,
+    runner_url: Option<&str>,
+) -> Result<TouchResult> {
+    if let Some(base) = runner_url {
+        let url = format!("{}/inputText", base.trim_end_matches('/'));
+        let payload = if submit {
+            json!({ "text": format!("{text}\n"), "typingSpeed": 60 })
+        } else {
+            json!({ "text": text, "typingSpeed": 60 })
+        };
+        post_runner_json(&url, &payload)?;
+        return Ok(TouchResult {
+            backend: format!("http-runner({base})"),
+            action: "type".to_string(),
+            ok: true,
+            detail: format!("chars={} submit={submit}", text.chars().count()),
+            matched_text: None,
+            settled: None,
+            saved_screenshot: None,
+            visual: None,
+        });
+    }
+
+    // 1. Load UTF-8 text into Simulator pasteboard via `xcrun simctl pbcopy`
+    use std::io::Write;
+    let mut pb = Command::new("xcrun")
+        .args(["simctl", "pbcopy", target])
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .context("failed to spawn xcrun simctl pbcopy")?;
+    if let Some(mut stdin) = pb.stdin.take() {
+        stdin.write_all(text.as_bytes())?;
+    }
+    let pb_status = pb.wait()?;
+    if !pb_status.success() {
+        bail!("xcrun simctl pbcopy failed for target {target}");
+    }
+
+    // 2. Prefer tapping iOS QuickType clipboard suggestion ("粘贴自 CoreSimulatorBridge" / "Paste from ...")
+    //    which pastes arbitrary UTF-8/Chinese/Emoji cleanly without needing a hardware keyboard.
+    //    If the keyboard was already open before `pbcopy`, nudge the focused field once above the
+    //    keyboard so iOS refreshes the QuickType paste suggestion.
+    let find_paste_hit = |boxes: &[OcrBox]| -> Option<(f64, f64)> {
+        boxes
+            .iter()
+            .find(|b| {
+                let l = b.text.to_lowercase();
+                l.contains("粘贴自")
+                    || l.contains("paste from")
+                    || l.contains("coresimulatorbridge")
+                    || b.text.trim() == "粘贴"
+                    || l.trim() == "paste"
+            })
+            .map(|b| (b.nx, b.ny))
+    };
+
+    let tmp = std::env::temp_dir().join(format!("ios-eye-paste-ocr-{}.png", std::process::id()));
+    let mut method = "sim-dtuhid+pbcopy";
+    let mut pasted_via_ui = false;
+    for attempt in 0..2 {
+        std::thread::sleep(std::time::Duration::from_millis(if attempt == 0 { 220 } else { 380 }));
+        if device::capture_screenshot(target, &tmp).is_ok() {
+            if let Ok(boxes) = ocr_image(&tmp) {
+                if let Some((hx, hy)) = find_paste_hit(&boxes) {
+                    let _ = tap(target, hx, hy, 40, None)?;
+                    pasted_via_ui = true;
+                    method = "sim-quicktype-paste";
+                    break;
+                }
+                // On first miss, double-tap the focused input bar (just above keyboard ~y=0.595)
+                // so iOS refreshes the QuickType "粘贴自 CoreSimulatorBridge" suggestion!
+                if attempt == 0 {
+                    let nudge_y = boxes
+                        .iter()
+                        .rfind(|b| b.ny > 0.56 && b.ny < 0.63 && b.nx > 0.15 && b.nx < 0.75)
+                        .map(|b| b.ny)
+                        .unwrap_or(0.595);
+                    let _ = tap(target, 0.35, nudge_y, 40, None);
+                    std::thread::sleep(std::time::Duration::from_millis(120));
+                    let _ = tap(target, 0.35, nudge_y, 40, None);
+                }
+            }
+        }
+    }
+    let _ = fs::remove_file(&tmp);
+
+    // Fallback: if software QuickType bar isn't visible (e.g. hardware keyboard active), send DTUHID Cmd+V
+    if !pasted_via_ui {
+        let bin = ensure_sim_hid_binary()?;
+        let paste_out = Command::new(&bin)
+            .args(["paste", target])
+            .output()
+            .context("failed to run ios-eye-sim-hid paste")?;
+        if !paste_out.status.success() {
+            bail!(
+                "DTUHID paste failed: {}",
+                String::from_utf8_lossy(&paste_out.stderr).trim()
+            );
+        }
+    }
+
+    // 3. Optional Return key submit
+    if submit {
+        std::thread::sleep(std::time::Duration::from_millis(120));
+        let _ = press_key(target, "return", None)?;
+    }
+
+    Ok(TouchResult {
+        backend: method.to_string(),
+        action: "type".to_string(),
+        ok: true,
+        detail: format!("chars={} submit={submit}", text.chars().count()),
+        matched_text: None,
+        settled: None,
+        saved_screenshot: None,
+        visual: None,
+    })
+}
+
+/// Sends a single hardware/keyboard key over DTUHID (`return`, `escape`, `backspace`, `tab`, `space`, arrows).
+pub fn press_key(target: &str, key: &str, runner_url: Option<&str>) -> Result<TouchResult> {
+    if let Some(base) = runner_url {
+        let mapped = match key.to_ascii_lowercase().as_str() {
+            "return" | "enter" => "\n",
+            "tab" => "\t",
+            "space" => " ",
+            other => bail!("runner /inputText does not support special key '{other}' yet"),
+        };
+        let url = format!("{}/inputText", base.trim_end_matches('/'));
+        post_runner_json(&url, &json!({ "text": mapped, "typingSpeed": 60 }))?;
+        return Ok(TouchResult {
+            backend: format!("http-runner({base})"),
+            action: "key".to_string(),
+            ok: true,
+            detail: format!("key={key}"),
+            matched_text: None,
+            settled: None,
+            saved_screenshot: None,
+            visual: None,
+        });
+    }
+
+    let bin = ensure_sim_hid_binary()?;
+    let output = Command::new(&bin)
+        .args(["key", target, key])
+        .output()
+        .context("failed to run ios-eye-sim-hid key")?;
+    if !output.status.success() {
+        bail!(
+            "DTUHID key '{key}' failed: {}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+    }
+    Ok(TouchResult {
+        backend: "sim-dtuhid".to_string(),
+        action: "key".to_string(),
+        ok: true,
+        detail: String::from_utf8_lossy(&output.stdout).trim().to_string(),
+        matched_text: None,
+        settled: None,
+        saved_screenshot: None,
+        visual: None,
+    })
+}
+
 /// Executes optional post-action pipeline: wait-static -> save screenshot -> visual blank/anomaly check.
 pub fn finalize_post_action(
     target: &str,

@@ -15,7 +15,7 @@ use anyhow::Result;
 use clap::Parser;
 use cli::{
     AppCommand, ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, MatrixCommand,
-    OracleModeArg, PerfCommand, PostTouchArgs, TouchCommand, VisualCommand,
+    OracleModeArg, PerfCommand, PostTouchArgs, TouchCommand, UiCommand, VisualCommand,
 };
 use std::path::PathBuf;
 use visual::ContentInsets;
@@ -106,6 +106,64 @@ fn main() -> Result<()> {
                 }
                 Ok(())
             }
+            AppCommand::Logs(args) => {
+                let mut preds = Vec::new();
+                if let Some(sub) = &args.subsystem {
+                    preds.push(format!("subsystem == \"{sub}\""));
+                }
+                if let Some(proc) = &args.process {
+                    preds.push(format!("process == \"{proc}\""));
+                }
+                let mut cmd = std::process::Command::new("xcrun");
+                cmd.args(["simctl", "spawn", &args.target, "log", "stream", "--style", "compact"]);
+                if !preds.is_empty() {
+                    cmd.args(["--predicate", &preds.join(" OR ")]);
+                }
+                let mut child = cmd
+                    .stdout(std::process::Stdio::piped())
+                    .stderr(std::process::Stdio::null())
+                    .spawn()?;
+                let matched = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+                let filter = args.filter.clone();
+                let stream_live = !args.json;
+                if let Some(stdout) = child.stdout.take() {
+                    let slot = std::sync::Arc::clone(&matched);
+                    std::thread::spawn(move || {
+                        use std::io::{BufRead, BufReader};
+                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                            let ok = filter
+                                .as_deref()
+                                .map(|f| line.contains(f))
+                                .unwrap_or(true);
+                            if ok {
+                                if stream_live {
+                                    println!("{line}");
+                                }
+                                if let Ok(mut g) = slot.lock() {
+                                    g.push(line);
+                                }
+                            }
+                        }
+                    });
+                }
+                std::thread::sleep(std::time::Duration::from_secs(args.duration.max(1)));
+                let _ = child.kill();
+                let _ = child.wait();
+                if args.json {
+                    let lines = matched.lock().map(|g| g.clone()).unwrap_or_default();
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "target": args.target,
+                            "duration_s": args.duration,
+                            "filter": args.filter,
+                            "count": lines.len(),
+                            "lines": lines,
+                        }))?
+                    );
+                }
+                Ok(())
+            }
         },
 
         Commands::Visual { action } => match action {
@@ -162,6 +220,9 @@ fn main() -> Result<()> {
                     if !metrics.flags.is_empty() {
                         println!("  Flags: {}", metrics.flags.join(", "));
                     }
+                }
+                if !metrics.flags.is_empty() && !args.allow_anomaly {
+                    std::process::exit(2);
                 }
                 Ok(())
             }
@@ -339,6 +400,41 @@ fn main() -> Result<()> {
             }
         },
 
+        Commands::Ui { action } => match action {
+            UiCommand::Inspect { file, target, json } => {
+                let (path, cleanup) = if let Some(f) = file {
+                    (f, false)
+                } else {
+                    let p = std::env::temp_dir().join(format!(
+                        "ios-eye-ui-inspect-{}.png",
+                        std::process::id()
+                    ));
+                    device::capture_screenshot(&target, &p)?;
+                    (p, true)
+                };
+                let boxes = touch::ocr_image(&path)?;
+                if cleanup {
+                    let _ = std::fs::remove_file(&path);
+                }
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&boxes)?);
+                } else {
+                    println!("{:<4} {:>6} {:>6} {:>6}  TEXT", "#", "NX", "NY", "CONF");
+                    for (i, b) in boxes.iter().enumerate() {
+                        println!(
+                            "{:<4} {:>6.3} {:>6.3} {:>5.0}%  {}",
+                            i,
+                            b.nx,
+                            b.ny,
+                            b.confidence * 100.0,
+                            b.text
+                        );
+                    }
+                }
+                Ok(())
+            }
+        },
+
         Commands::Chat { action } => match action {
             ChatCommand::ProbePosition(args) => chat::run_probe_position(args),
             ChatCommand::WatchLog(args) => chat::run_watch_log(args),
@@ -354,6 +450,7 @@ fn main() -> Result<()> {
                 &args.out,
                 mode,
                 args.runner_url.as_deref(),
+                args.log_filter.as_deref(),
                 args.json,
                 args.fail_on_error,
             )
@@ -446,6 +543,29 @@ fn main() -> Result<()> {
                     duration_ms,
                     runner_url.as_deref(),
                 )?;
+                let res = touch::finalize_post_action(&target, res, &to_post_opts(&post))?;
+                print_touch_result(&res, json)
+            }
+            TouchCommand::Type {
+                text,
+                submit,
+                target,
+                runner_url,
+                post,
+                json,
+            } => {
+                let res = touch::type_text(&target, &text, submit, runner_url.as_deref())?;
+                let res = touch::finalize_post_action(&target, res, &to_post_opts(&post))?;
+                print_touch_result(&res, json)
+            }
+            TouchCommand::Key {
+                key,
+                target,
+                runner_url,
+                post,
+                json,
+            } => {
+                let res = touch::press_key(&target, &key, runner_url.as_deref())?;
                 let res = touch::finalize_post_action(&target, res, &to_post_opts(&post))?;
                 print_touch_result(&res, json)
             }

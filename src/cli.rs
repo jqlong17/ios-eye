@@ -37,6 +37,12 @@ pub enum Commands {
         action: VisualCommand,
     },
 
+    /// Inspect visible on-screen UI elements & normalized coordinates via Vision OCR
+    Ui {
+        #[command(subcommand)]
+        action: UiCommand,
+    },
+
     /// Chat UI positioning, scroll-jump, and post-stream blanking tests
     Chat {
         #[command(subcommand)]
@@ -108,6 +114,52 @@ pub enum VisualCommand {
 pub enum AppCommand {
     /// Launch an app on Simulator and optionally wait until its first frame settles & is non-blank
     Launch(AppLaunchArgs),
+
+    /// Stream filtered OSLog lines for an app (e.g. perf telemetry or errors)
+    Logs(AppLogsArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct AppLogsArgs {
+    /// Target simulator UDID or "booted"
+    #[arg(long, alias = "udid", default_value = "booted")]
+    pub target: String,
+
+    /// OSLog subsystem filter (e.g. com.ruska.pobbot)
+    #[arg(long)]
+    pub subsystem: Option<String>,
+
+    /// Process name filter (e.g. Pobbot)
+    #[arg(long)]
+    pub process: Option<String>,
+
+    /// Keyword filter (only print lines containing this substring)
+    #[arg(long, alias = "log-filter")]
+    pub filter: Option<String>,
+
+    /// Capture duration in seconds (default 8)
+    #[arg(long, default_value_t = 8)]
+    pub duration: u64,
+
+    /// Output matched lines as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum UiCommand {
+    /// Recognize visible text elements on screen and output normalized (nx, ny) coordinates
+    Inspect {
+        /// Analyze an existing PNG file instead of capturing from a device
+        #[arg(long, alias = "image")]
+        file: Option<PathBuf>,
+        /// Target simulator UDID or "booted"
+        #[arg(long, alias = "udid", default_value = "booted")]
+        target: String,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Args, Debug)]
@@ -120,7 +172,7 @@ pub struct AppLaunchArgs {
     pub target: String,
 
     /// Terminate the app before launching
-    #[arg(long)]
+    #[arg(long, alias = "relaunch")]
     pub terminate_first: bool,
 
     /// Environment variables passed to the app (KEY=VAL, repeatable)
@@ -177,6 +229,10 @@ pub struct VisualCheckArgs {
     /// Threshold (0.0..1.0) above which the bottom half of content is flagged as BLANK_AT_BOTTOM
     #[arg(long, default_value_t = 0.92)]
     pub blank_threshold: f32,
+
+    /// Do not exit with non-zero status code when an anomaly is detected
+    #[arg(long)]
+    pub allow_anomaly: bool,
 
     /// Output as JSON
     #[arg(long)]
@@ -426,6 +482,10 @@ pub struct RunScenarioArgs {
     #[arg(long)]
     pub runner_url: Option<String>,
 
+    /// Optional keyword filter to include matching OSLog lines in scenario-report.json
+    #[arg(long)]
+    pub log_filter: Option<String>,
+
     /// Print JSON report to stdout
     #[arg(long)]
     pub json: bool,
@@ -545,6 +605,41 @@ pub enum TouchCommand {
         /// Swipe duration in milliseconds
         #[arg(long, default_value_t = 280)]
         duration_ms: u64,
+        /// Optional Real-Device HTTP Runner URL
+        #[arg(long)]
+        runner_url: Option<String>,
+        #[command(flatten)]
+        post: PostTouchArgs,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Type UTF-8 text (Chinese/English/Emoji) into the focused input field (Simulator: pbcopy + DTUHID Cmd+V)
+    Type {
+        /// Text to input (supports Chinese, English, Emoji)
+        text: String,
+        /// Press Return after typing to submit
+        #[arg(long)]
+        submit: bool,
+        /// Target simulator UDID or "booted"
+        #[arg(long, alias = "udid", default_value = "booted")]
+        target: String,
+        /// Optional Real-Device HTTP Runner URL
+        #[arg(long)]
+        runner_url: Option<String>,
+        #[command(flatten)]
+        post: PostTouchArgs,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Press a hardware/keyboard key (return | escape | backspace | tab | space | up | down | left | right)
+    Key {
+        /// Key name (return, escape, backspace, tab, space, up, down, left, right)
+        key: String,
+        /// Target simulator UDID or "booted"
+        #[arg(long, alias = "udid", default_value = "booted")]
+        target: String,
         /// Optional Real-Device HTTP Runner URL
         #[arg(long)]
         runner_url: Option<String>,
