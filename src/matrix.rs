@@ -9,7 +9,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread;
 use std::time::{Instant, SystemTime};
 
 // MARK: - Declarative Performance Stress Matrix YAML Schema
@@ -20,6 +22,9 @@ pub struct MatrixSpec {
     #[serde(default = "default_target")]
     pub target: String,
     pub bundle: String,
+    /// Optional OSLog subsystem to capture app-internal `loadMs=` telemetry alongside glass timing
+    #[serde(default)]
+    pub subsystem: Option<String>,
     #[serde(default)]
     pub env: BTreeMap<String, String>,
     #[serde(default = "default_top_inset")]
@@ -114,6 +119,9 @@ pub struct ProbeMeasurement {
     pub label: String,
     pub action: String,
     pub elapsed_ms: u64,
+    /// Optional app-reported internal load latency parsed from OSLog (`loadMs=<float>`)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub app_load_ms: Option<f64>,
     pub settled: bool,
     pub visual_flags: Vec<String>,
     pub screenshot: Option<String>,
@@ -254,6 +262,44 @@ fn execute_all_tiers(
         let tier_wall_start = SystemTime::now();
         device::terminate_app(&spec.target, &spec.bundle);
 
+        // Optional background OSLog listener to capture app-internal `loadMs=` telemetry
+        let latest_load_ms: Arc<Mutex<Option<f64>>> = Arc::new(Mutex::new(None));
+        let mut oslog_child: Option<Child> = None;
+        if let Some(subsystem) = &spec.subsystem {
+            let predicate = format!("subsystem == \"{subsystem}\"");
+            if let Ok(mut child) = Command::new("xcrun")
+                .args([
+                    "simctl",
+                    "spawn",
+                    &spec.target,
+                    "log",
+                    "stream",
+                    "--style",
+                    "compact",
+                    "--predicate",
+                    &predicate,
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(stdout) = child.stdout.take() {
+                    let slot = Arc::clone(&latest_load_ms);
+                    thread::spawn(move || {
+                        use std::io::{BufRead, BufReader};
+                        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+                            if let Some(ms) = parse_load_ms_from_log(&line)
+                                && let Ok(mut guard) = slot.lock()
+                            {
+                                *guard = Some(ms);
+                            }
+                        }
+                    });
+                }
+                oslog_child = Some(child);
+            }
+        }
+
         // 1. Seed fixture data for this scale tier
         let seed_t0 = Instant::now();
         run_shell_hook(
@@ -309,6 +355,9 @@ fn execute_all_tiers(
         // 3. Run probe actions for this tier
         let mut probe_results = Vec::new();
         for (p_idx, probe) in spec.probes.iter().enumerate() {
+            if let Ok(mut g) = latest_load_ms.lock() {
+                *g = None;
+            }
             let p_t0 = Instant::now();
             let (label, action_name, act_res) = match probe {
                 MatrixProbeAction::Scroll {
@@ -390,15 +439,22 @@ fn execute_all_tiers(
                 ));
             }
 
+            let app_load_ms = latest_load_ms.lock().ok().and_then(|g| *g);
             probe_results.push(ProbeMeasurement {
                 label,
                 action: action_name,
                 elapsed_ms,
+                app_load_ms,
                 settled,
                 visual_flags,
                 screenshot: shot_rel,
                 error: error_msg,
             });
+        }
+
+        if let Some(mut child) = oslog_child {
+            let _ = child.kill();
+            let _ = child.wait();
         }
 
         let crashes =
@@ -500,6 +556,13 @@ fn sanitize_id(s: &str) -> String {
         .collect()
 }
 
+pub fn parse_load_ms_from_log(line: &str) -> Option<f64> {
+    let idx = line.find("loadMs=")?;
+    let tail = &line[idx + "loadMs=".len()..];
+    let token = tail.split(|c: char| !c.is_ascii_digit() && c != '.').next()?;
+    token.parse::<f64>().ok()
+}
+
 fn print_matrix_table(report: &MatrixReport, json_path: &Path) {
     let tag = if report.passed { "PASS" } else { "FAIL" };
     println!(
@@ -515,7 +578,13 @@ fn print_matrix_table(report: &MatrixReport, json_path: &Path) {
         let probe_str = t
             .probes
             .iter()
-            .map(|p| format!("{}={}ms", p.label, p.elapsed_ms))
+            .map(|p| {
+                if let Some(ms) = p.app_load_ms {
+                    format!("{}={}ms(app={:.1}ms)", p.label, p.elapsed_ms, ms)
+                } else {
+                    format!("{}={}ms", p.label, p.elapsed_ms)
+                }
+            })
             .collect::<Vec<_>>()
             .join(" | ");
         let st = if t.passed { "OK" } else { "FAIL" };
@@ -715,6 +784,7 @@ mod tests {
                 label: "open_chat".into(),
                 action: "tap".into(),
                 elapsed_ms: probe,
+                app_load_ms: None,
                 settled: true,
                 visual_flags: vec![],
                 screenshot: None,

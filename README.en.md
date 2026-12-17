@@ -1,6 +1,12 @@
-# ios-eye
+<p align="center">
+  <img src="./assets/banner.jpg" alt="ios-eye — Glass-Truth iOS Testing CLI for AI Agents" width="100%" />
+</p>
 
-[中文](./README.md) | **English**
+<p align="center">
+  <a href="./README.md">简体中文</a> | <strong>English</strong>
+</p>
+
+# ios-eye
 
 **Outcome-first, Glass-Truth iOS UI & Performance Testing CLI — written in Rust.**
 

@@ -1,6 +1,7 @@
 name: "PobBot 列表页与进会话 3 量级性能压测矩阵 (2 / 20 / 200)"
 target: booted
 bundle: com.ruska.pobbot.dev
+subsystem: com.ruska.pobbot
 top_inset: 0.14
 bottom_inset: 0.14
 

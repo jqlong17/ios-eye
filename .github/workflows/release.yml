@@ -1,0 +1,43 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS ARM64
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Run unit tests
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked --target aarch64-apple-darwin
+
+      - name: Package tarball & checksum
+        run: |
+          mkdir -p dist
+          cp target/aarch64-apple-darwin/release/ios-eye dist/
+          cp README.md README.en.md SKILL.md LICENSE dist/
+          tar -czf ios-eye-${GITHUB_REF_NAME}-aarch64-apple-darwin.tar.gz -C dist .
+          shasum -a 256 ios-eye-${GITHUB_REF_NAME}-aarch64-apple-darwin.tar.gz > ios-eye-${GITHUB_REF_NAME}-aarch64-apple-darwin.tar.gz.sha256
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            ios-eye-${GITHUB_REF_NAME}-aarch64-apple-darwin.tar.gz
+            ios-eye-${GITHUB_REF_NAME}-aarch64-apple-darwin.tar.gz.sha256
