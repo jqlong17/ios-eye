@@ -583,7 +583,10 @@ pub fn wait_until_static(
             last_match_percent = d.match_percent;
             last_exact = d.exact_match;
 
-            let non_blank_ok = !require_non_blank || curr_m.flags.is_empty();
+            // Only reject truly full-blank / splash screens during settle wait; short list home screens
+            // legitimately have whitespace in the bottom half.
+            let non_blank_ok = !require_non_blank
+                || !curr_m.flags.iter().any(|f| f == "BLANK_FULL_CONTENT");
             if (d.exact_match || d.content_diff_ratio <= max_diff) && non_blank_ok {
                 consecutive_static += 1;
                 if consecutive_static >= required_stable {

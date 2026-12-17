@@ -25,6 +25,12 @@ pub enum Commands {
         action: DeviceCommand,
     },
 
+    /// Launch apps with optional first-frame readiness gate (wait-static + non-blank)
+    App {
+        #[command(subcommand)]
+        action: AppCommand,
+    },
+
     /// Visual ground-truth inspection (blank-screen detection & frame diff)
     Visual {
         #[command(subcommand)]
@@ -92,15 +98,67 @@ pub enum VisualCommand {
     AiNoDefects(VisualAiNoDefectsArgs),
 }
 
+#[derive(Subcommand, Debug)]
+pub enum AppCommand {
+    /// Launch an app on Simulator and optionally wait until its first frame settles & is non-blank
+    Launch(AppLaunchArgs),
+}
+
+#[derive(Args, Debug)]
+pub struct AppLaunchArgs {
+    /// App bundle identifier (e.g. com.ruska.pobbot.dev)
+    pub bundle: String,
+
+    /// Target simulator UDID or "booted"
+    #[arg(long, alias = "udid", default_value = "booted")]
+    pub target: String,
+
+    /// Terminate the app before launching
+    #[arg(long)]
+    pub terminate_first: bool,
+
+    /// Environment variables passed to the app (KEY=VAL, repeatable)
+    #[arg(long = "env")]
+    pub envs: Vec<String>,
+
+    /// Wait until the first screen is visually settled and non-blank before returning
+    #[arg(long)]
+    pub wait_ready: bool,
+
+    /// Readiness timeout in milliseconds (used with --wait-ready)
+    #[arg(long, default_value_t = 8000)]
+    pub timeout_ms: u64,
+
+    /// Top chrome inset ratio
+    #[arg(long, default_value_t = 0.14)]
+    pub top_inset: f32,
+
+    /// Bottom chrome inset ratio
+    #[arg(long, default_value_t = 0.14)]
+    pub bottom_inset: f32,
+
+    /// Optional path to save the ready screenshot PNG
+    #[arg(long)]
+    pub save: Option<PathBuf>,
+
+    /// Output as JSON
+    #[arg(long)]
+    pub json: bool,
+}
+
 #[derive(Args, Debug)]
 pub struct VisualCheckArgs {
     /// Analyze an existing PNG file instead of capturing from a device
-    #[arg(long)]
+    #[arg(long, alias = "image")]
     pub file: Option<PathBuf>,
 
     /// Target simulator UDID or "booted" (ignored if --file is provided)
-    #[arg(long, default_value = "booted")]
+    #[arg(long, alias = "udid", default_value = "booted")]
     pub target: String,
+
+    /// Optional path to save the captured (or inspected) screenshot PNG
+    #[arg(long)]
+    pub save: Option<PathBuf>,
 
     /// Top chrome inset ratio to ignore (status bar + nav bar), 0.0..0.4
     #[arg(long, default_value_t = 0.14)]
@@ -145,7 +203,7 @@ pub struct VisualDiffArgs {
 #[derive(Args, Debug)]
 pub struct VisualWaitStaticArgs {
     /// Target simulator UDID or "booted"
-    #[arg(long, default_value = "booted")]
+    #[arg(long, alias = "udid", default_value = "booted")]
     pub target: String,
     /// Maximum time to wait in milliseconds
     #[arg(long, default_value_t = 5000)]
@@ -190,13 +248,13 @@ pub struct VisualAiAssertArgs {
     #[arg(long)]
     pub prompt: String,
     /// Evaluate an existing PNG file instead of capturing from a device
-    #[arg(long)]
+    #[arg(long, alias = "image")]
     pub file: Option<PathBuf>,
     /// Where to save captured screenshot when --file is not set (kept for host AI vision review)
     #[arg(long, default_value = "/tmp/ios-eye-ai-assert.png")]
     pub out: PathBuf,
     /// Target simulator UDID or "booted" (ignored if --file is provided)
-    #[arg(long, default_value = "booted")]
+    #[arg(long, alias = "udid", default_value = "booted")]
     pub target: String,
     /// Vision oracle mode: "host" (default, zero-key host AI vision) or "api" (headless CI)
     #[arg(long, value_enum, default_value_t = OracleModeArg::Host)]
@@ -218,13 +276,13 @@ pub struct VisualAiAssertArgs {
 #[derive(Args, Debug)]
 pub struct VisualAiNoDefectsArgs {
     /// Evaluate an existing PNG file instead of capturing from a device
-    #[arg(long)]
+    #[arg(long, alias = "image")]
     pub file: Option<PathBuf>,
     /// Where to save captured screenshot when --file is not set (kept for host AI vision review)
     #[arg(long, default_value = "/tmp/ios-eye-ai-defects.png")]
     pub out: PathBuf,
     /// Target simulator UDID or "booted" (ignored if --file is provided)
-    #[arg(long, default_value = "booted")]
+    #[arg(long, alias = "udid", default_value = "booted")]
     pub target: String,
     /// Vision oracle mode: "host" (default, zero-key host AI vision) or "api" (headless CI)
     #[arg(long, value_enum, default_value_t = OracleModeArg::Host)]
@@ -262,7 +320,7 @@ pub enum ReportFormat {
 #[derive(Args, Debug)]
 pub struct ChatProbeArgs {
     /// Target simulator UDID or "booted"
-    #[arg(long, default_value = "booted")]
+    #[arg(long, alias = "udid", default_value = "booted")]
     pub target: String,
 
     /// Optional bundle ID to launch before probing
@@ -329,7 +387,7 @@ pub struct ChatProbeArgs {
 #[derive(Args, Debug)]
 pub struct ChatWatchLogArgs {
     /// Target simulator UDID or "booted"
-    #[arg(long, default_value = "booted")]
+    #[arg(long, alias = "udid", default_value = "booted")]
     pub target: String,
 
     /// OSLog subsystem filter (e.g. com.ruska.pobbot)
@@ -371,6 +429,31 @@ pub struct RunScenarioArgs {
     pub fail_on_error: bool,
 }
 
+#[derive(Args, Debug, Clone)]
+pub struct PostTouchArgs {
+    /// Wait until consecutive frames stabilize after the gesture
+    #[arg(long)]
+    pub wait_static: bool,
+    /// Max wait duration in milliseconds when --wait-static is set
+    #[arg(long, default_value_t = 4000)]
+    pub wait_timeout_ms: u64,
+    /// Save post-action screenshot PNG to this path
+    #[arg(long)]
+    pub save: Option<PathBuf>,
+    /// Run blank-screen / texture anomaly check on the post-action screen
+    #[arg(long)]
+    pub check: bool,
+    /// Top chrome inset ratio (used with --wait-static / --check)
+    #[arg(long, default_value_t = 0.14)]
+    pub top_inset: f32,
+    /// Bottom chrome inset ratio (used with --wait-static / --check)
+    #[arg(long, default_value_t = 0.14)]
+    pub bottom_inset: f32,
+    /// Uniform background threshold for blank detection (used with --check)
+    #[arg(long, default_value_t = 0.92)]
+    pub blank_threshold: f32,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum TouchCommand {
     /// Inject a normalized tap (nx, ny in 0.0..1.0)
@@ -380,7 +463,7 @@ pub enum TouchCommand {
         /// Normalized Y coordinate (0.0 top .. 1.0 bottom)
         ny: f64,
         /// Target simulator UDID or "booted"
-        #[arg(long, default_value = "booted")]
+        #[arg(long, alias = "udid", default_value = "booted")]
         target: String,
         /// Hold duration in milliseconds
         #[arg(long, default_value_t = 40)]
@@ -388,6 +471,33 @@ pub enum TouchCommand {
         /// Optional Real-Device HTTP Runner URL (e.g. http://127.0.0.1:22087)
         #[arg(long)]
         runner_url: Option<String>,
+        #[command(flatten)]
+        post: PostTouchArgs,
+        /// Output as JSON
+        #[arg(long)]
+        json: bool,
+    },
+    /// Locate visible text on screen via macOS Vision OCR (zh/en) and tap its center
+    TapText {
+        /// Text to find and tap (e.g. "笔记", "最新", "Send")
+        text: String,
+        /// Require exact match instead of falling back to substring match
+        #[arg(long)]
+        exact: bool,
+        /// 0-based match index when multiple items match (top-to-bottom order)
+        #[arg(long, default_value_t = 0)]
+        index: usize,
+        /// Target simulator UDID or "booted"
+        #[arg(long, alias = "udid", default_value = "booted")]
+        target: String,
+        /// Hold duration in milliseconds
+        #[arg(long, default_value_t = 40)]
+        hold_ms: u64,
+        /// Optional Real-Device HTTP Runner URL
+        #[arg(long)]
+        runner_url: Option<String>,
+        #[command(flatten)]
+        post: PostTouchArgs,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -399,7 +509,7 @@ pub enum TouchCommand {
         x2: f64,
         y2: f64,
         /// Target simulator UDID or "booted"
-        #[arg(long, default_value = "booted")]
+        #[arg(long, alias = "udid", default_value = "booted")]
         target: String,
         /// Swipe duration in milliseconds
         #[arg(long, default_value_t = 280)]
@@ -410,16 +520,18 @@ pub enum TouchCommand {
         /// Optional Real-Device HTTP Runner URL
         #[arg(long)]
         runner_url: Option<String>,
+        #[command(flatten)]
+        post: PostTouchArgs,
         /// Output as JSON
         #[arg(long)]
         json: bool,
     },
-    /// Directional scroll (up | down | left | right)
+    /// Directional scroll in USER READING DIRECTION (down = browse lower content / finger swipes bottom->top; up = browse higher/older content / finger swipes top->bottom)
     Scroll {
-        /// Direction: up (reveal lower content), down (scroll to older/upper content), left, right
+        /// Reading direction: down (more content below, finger bottom->top), up (earlier content above, finger top->bottom), left, right
         direction: String,
         /// Target simulator UDID or "booted"
-        #[arg(long, default_value = "booted")]
+        #[arg(long, alias = "udid", default_value = "booted")]
         target: String,
         /// Normalized drag distance (0.08..0.70)
         #[arg(long, default_value_t = 0.42)]
@@ -430,6 +542,8 @@ pub enum TouchCommand {
         /// Optional Real-Device HTTP Runner URL
         #[arg(long)]
         runner_url: Option<String>,
+        #[command(flatten)]
+        post: PostTouchArgs,
         /// Output as JSON
         #[arg(long)]
         json: bool,
@@ -467,7 +581,7 @@ pub enum PerfCommand {
 #[derive(Args, Debug)]
 pub struct PerfTraceArgs {
     /// Target simulator UDID or "booted"
-    #[arg(long, default_value = "booted")]
+    #[arg(long, alias = "udid", default_value = "booted")]
     pub target: String,
 
     /// Bundle ID to attach/launch (e.g. com.ruska.pobbot.dev)

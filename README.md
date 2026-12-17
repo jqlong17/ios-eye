@@ -161,10 +161,11 @@ ios-eye chat probe-position \
 | --- | --- | --- |
 | `doctor` | `ios-eye doctor` | 检查 `xcrun`、`simctl`、`devicectl`、`xctrace` 就绪状态 |
 | `device` | `list`、`boot` | 发现并启动 iOS 模拟器 / 查看已连真机 |
-| `visual` | `check`、`diff`、`wait-static`、`ai-assert`、`ai-no-defects` | 像素空白检测、OKLab 感知 Diff、画面静止门控、宿主 AI / VLM 视觉裁决 |
+| `app` | `launch <bundle> --wait-ready` | 拉起 App 并自动等待首帧停稳且非空白（防过渡帧吞点击） |
+| `visual` | `check`、`diff`、`wait-static`、`ai-assert`、`ai-no-defects` | 颜色无关空白/空卡片检测（`--save`、`--image`）、OKLab 感知 Diff、画面静止门控、宿主 AI 视觉裁决 |
 | `chat` | `probe-position`、`watch-log` | 持续抓取聊天白屏/跳顶异常并生成报告、流式查看 OSLog |
 | `run` | `ios-eye run <file.yaml>` | 执行声明式「操作 + 终态断言」YAML 场景 |
-| `touch` | `tap`、`swipe`、`scroll` | 模拟器零 XCUITest（DTUHID）或真机 HTTP Runner 触控注入 |
+| `touch` | `tap`、`tap-text`、`swipe`、`scroll` | 模拟器零 XCUITest（DTUHID）或真机 HTTP Runner 触控注入；支持 Vision OCR 按文字点击、`--wait-static`/`--save`/`--check` 组合原语与阅读方向滚动 |
 | `driver` | `init`、`status`、`hierarchy` | 导出/查询零依赖真机 Swift HTTP Runner（`XCPointerEventPath` + `AXClientSwizzler`） |
 | `perf` | `trace` | 通过 `xctrace` 录制并校验硬件性能指标 |
 

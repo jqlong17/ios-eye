@@ -161,10 +161,11 @@ ios-eye chat probe-position \
 | --- | --- | --- |
 | `doctor` | `ios-eye doctor` | Verify `xcrun`, `simctl`, `devicectl`, `xctrace` readiness |
 | `device` | `list`, `boot` | Discover & boot iOS Simulators / physical devices |
-| `visual` | `check`, `diff`, `wait-static`, `ai-assert`, `ai-no-defects` | Pixel ground-truth, OKLab perceptual diff, static gate, Host-AI / VLM oracle |
+| `app` | `launch <bundle> --wait-ready` | Launch app and wait until first frame settles & is non-blank |
+| `visual` | `check`, `diff`, `wait-static`, `ai-assert`, `ai-no-defects` | Color-agnostic blank-card detection (`--save`, `--image`), OKLab perceptual diff, static gate, Host-AI vision oracle |
 | `chat` | `probe-position`, `watch-log` | Continuous chat blanking / scroll-jump probe & OSLog stream |
 | `run` | `ios-eye run <file.yaml>` | Execute declarative Act + Terminal-Assert scenarios |
-| `touch` | `tap`, `swipe`, `scroll` | Zero-XCUITest Simulator DTUHID or Real-Device HTTP Runner touch injection |
+| `touch` | `tap`, `tap-text`, `swipe`, `scroll` | Zero-XCUITest Simulator DTUHID or Real-Device HTTP Runner touch; Vision OCR `tap-text`, reading-direction `scroll`, and `--wait-static`/`--save`/`--check` |
 | `driver` | `init`, `status`, `hierarchy` | Export & query the zero-dependency Swift Real-Device HTTP Runner |
 | `perf` | `trace` | Record & gate Instruments traces via `xctrace` |
 

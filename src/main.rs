@@ -13,8 +13,8 @@ mod visual;
 use anyhow::Result;
 use clap::Parser;
 use cli::{
-    ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, OracleModeArg, PerfCommand,
-    TouchCommand, VisualCommand,
+    AppCommand, ChatCommand, Cli, Commands, DeviceCommand, DriverCommand, OracleModeArg,
+    PerfCommand, PostTouchArgs, TouchCommand, VisualCommand,
 };
 use std::path::PathBuf;
 use visual::ContentInsets;
@@ -30,13 +30,107 @@ fn main() -> Result<()> {
             DeviceCommand::Boot { target } => device::boot_simulator(&target),
         },
 
+        Commands::App { action } => match action {
+            AppCommand::Launch(args) => {
+                if args.terminate_first {
+                    device::terminate_app(&args.target, &args.bundle);
+                }
+                let envs: Vec<(String, String)> = args
+                    .envs
+                    .iter()
+                    .filter_map(|e| e.split_once('=').map(|(k, v)| (k.to_string(), v.to_string())))
+                    .collect();
+                device::launch_app(&args.target, &args.bundle, &envs)?;
+
+                let insets = ContentInsets::clamped(args.top_inset, args.bottom_inset);
+                let settled = if args.wait_ready {
+                    let (res, _) = visual::wait_until_static(
+                        &args.target,
+                        insets,
+                        args.timeout_ms,
+                        250,
+                        0.005,
+                        0.98,
+                        2,
+                        true,
+                    )?;
+                    Some(res)
+                } else {
+                    None
+                };
+
+                let saved = if let Some(p) = &args.save {
+                    if let Some(parent) = p.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    device::capture_screenshot(&args.target, p)?;
+                    Some(p.display().to_string())
+                } else {
+                    None
+                };
+
+                let ready_ok = settled.as_ref().map(|s| s.settled).unwrap_or(true);
+                if args.json {
+                    println!(
+                        "{}",
+                        serde_json::to_string_pretty(&serde_json::json!({
+                            "ok": ready_ok,
+                            "bundle": args.bundle,
+                            "target": args.target,
+                            "settled": settled,
+                            "saved_screenshot": saved,
+                        }))?
+                    );
+                } else {
+                    let tag = if ready_ok { "READY" } else { "TIMEOUT" };
+                    println!("[{tag}] launched {} on {}", args.bundle, args.target);
+                    if let Some(s) = &settled {
+                        println!(
+                            "  Settled: {} ({}ms, {} samples, match={:.1}%)",
+                            s.settled, s.elapsed_ms, s.samples, s.last_match_percent
+                        );
+                    }
+                    if let Some(p) = &saved {
+                        println!("  Saved:   {p}");
+                    }
+                }
+                if args.wait_ready && !ready_ok {
+                    anyhow::bail!(
+                        "app {} did not reach a settled non-blank frame within {}ms",
+                        args.bundle,
+                        args.timeout_ms
+                    );
+                }
+                Ok(())
+            }
+        },
+
         Commands::Visual { action } => match action {
             VisualCommand::Check(args) => {
                 let insets = ContentInsets::clamped(args.top_inset, args.bottom_inset);
                 let temp_path: Option<PathBuf>;
                 let path = if let Some(f) = args.file {
+                    if let Some(save_p) = &args.save {
+                        if let Some(parent) = save_p.parent()
+                            && !parent.as_os_str().is_empty()
+                        {
+                            std::fs::create_dir_all(parent)?;
+                        }
+                        std::fs::copy(&f, save_p)?;
+                    }
                     temp_path = None;
                     f
+                } else if let Some(save_p) = &args.save {
+                    if let Some(parent) = save_p.parent()
+                        && !parent.as_os_str().is_empty()
+                    {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    device::capture_screenshot(&args.target, save_p)?;
+                    temp_path = None;
+                    save_p.clone()
                 } else {
                     let p = std::env::temp_dir().join("xcprobe-visual-check.png");
                     device::capture_screenshot(&args.target, &p)?;
@@ -61,6 +155,9 @@ fn main() -> Result<()> {
                         metrics.content_edge_density * 100.0,
                         metrics.flat_tile_ratio * 100.0
                     );
+                    if let Some(save_p) = &args.save {
+                        println!("  Saved: {}", save_p.display());
+                    }
                     if !metrics.flags.is_empty() {
                         println!("  Flags: {}", metrics.flags.join(", "));
                     }
@@ -268,15 +365,27 @@ fn main() -> Result<()> {
                 target,
                 hold_ms,
                 runner_url,
+                post,
                 json,
             } => {
                 let res = touch::tap(&target, nx, ny, hold_ms, runner_url.as_deref())?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&res)?);
-                } else {
-                    println!("[OK] {} {} ({})", res.backend, res.action, res.detail);
-                }
-                Ok(())
+                let res = touch::finalize_post_action(&target, res, &to_post_opts(&post))?;
+                print_touch_result(&res, json)
+            }
+            TouchCommand::TapText {
+                text,
+                exact,
+                index,
+                target,
+                hold_ms,
+                runner_url,
+                post,
+                json,
+            } => {
+                let res =
+                    touch::tap_text(&target, &text, exact, index, hold_ms, runner_url.as_deref())?;
+                let res = touch::finalize_post_action(&target, res, &to_post_opts(&post))?;
+                print_touch_result(&res, json)
             }
             TouchCommand::Swipe {
                 x1,
@@ -287,6 +396,7 @@ fn main() -> Result<()> {
                 duration_ms,
                 steps,
                 runner_url,
+                post,
                 json,
             } => {
                 let res = touch::swipe(
@@ -299,12 +409,8 @@ fn main() -> Result<()> {
                     steps,
                     runner_url.as_deref(),
                 )?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&res)?);
-                } else {
-                    println!("[OK] {} {} ({})", res.backend, res.action, res.detail);
-                }
-                Ok(())
+                let res = touch::finalize_post_action(&target, res, &to_post_opts(&post))?;
+                print_touch_result(&res, json)
             }
             TouchCommand::Scroll {
                 direction,
@@ -312,6 +418,7 @@ fn main() -> Result<()> {
                 distance,
                 duration_ms,
                 runner_url,
+                post,
                 json,
             } => {
                 let res = touch::scroll(
@@ -321,12 +428,8 @@ fn main() -> Result<()> {
                     duration_ms,
                     runner_url.as_deref(),
                 )?;
-                if json {
-                    println!("{}", serde_json::to_string_pretty(&res)?);
-                } else {
-                    println!("[OK] {} {} ({})", res.backend, res.action, res.detail);
-                }
-                Ok(())
+                let res = touch::finalize_post_action(&target, res, &to_post_opts(&post))?;
+                print_touch_result(&res, json)
             }
         },
 
@@ -348,4 +451,44 @@ fn main() -> Result<()> {
             PerfCommand::Trace(args) => perf::run_perf_trace(args),
         },
     }
+}
+
+fn to_post_opts(p: &PostTouchArgs) -> touch::PostActionOptions {
+    touch::PostActionOptions {
+        wait_static: p.wait_static,
+        timeout_ms: p.wait_timeout_ms,
+        save: p.save.clone(),
+        check: p.check,
+        top_inset: p.top_inset,
+        bottom_inset: p.bottom_inset,
+        blank_threshold: p.blank_threshold,
+    }
+}
+
+fn print_touch_result(res: &touch::TouchResult, json: bool) -> Result<()> {
+    if json {
+        println!("{}", serde_json::to_string_pretty(res)?);
+    } else {
+        let tag = if res.ok { "OK" } else { "ANOMALY" };
+        println!("[{tag}] {} {} ({})", res.backend, res.action, res.detail);
+        if let Some(s) = &res.settled {
+            println!(
+                "  Settled: {} ({}ms, {} samples, match={:.1}%)",
+                s.settled, s.elapsed_ms, s.samples, s.last_match_percent
+            );
+        }
+        if let Some(p) = &res.saved_screenshot {
+            println!("  Saved:   {p}");
+        }
+        if let Some(v) = &res.visual {
+            let vtag = if v.flags.is_empty() { "OK" } else { "ANOMALY" };
+            println!(
+                "  Visual:  [{vtag}] edge={:.2}% · flat_tiles={:.0}% · flags={:?}",
+                v.content_edge_density * 100.0,
+                v.flat_tile_ratio * 100.0,
+                v.flags
+            );
+        }
+    }
+    Ok(())
 }

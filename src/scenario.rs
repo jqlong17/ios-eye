@@ -117,8 +117,13 @@ fn default_repeat() -> usize {
 #[serde(rename_all = "snake_case")]
 pub enum GestureKind {
     Tap,
+    TapText,
     TypeText,
+    /// Finger swipes bottom->top (= scroll down to reveal lower content)
+    #[serde(alias = "scroll_down")]
     SwipeUp,
+    /// Finger swipes top->bottom (= scroll up to reveal higher/older content)
+    #[serde(alias = "scroll_up")]
     SwipeDown,
 }
 
@@ -489,11 +494,21 @@ pub fn run_scenario_file(
                             40,
                             runner_url,
                         ),
+                        GestureKind::TapText => touch::tap_text(
+                            &spec.target,
+                            text.as_deref().unwrap_or(""),
+                            false,
+                            0,
+                            40,
+                            runner_url,
+                        ),
                         GestureKind::SwipeUp => {
-                            touch::scroll(&spec.target, "up", dist_ratio, 280, runner_url)
+                            // Finger drags bottom->top == reading scroll down
+                            touch::scroll(&spec.target, "down", dist_ratio, 280, runner_url)
                         }
                         GestureKind::SwipeDown => {
-                            touch::scroll(&spec.target, "down", dist_ratio, 280, runner_url)
+                            // Finger drags top->bottom == reading scroll up
+                            touch::scroll(&spec.target, "up", dist_ratio, 280, runner_url)
                         }
                         GestureKind::TypeText => {
                             if let Some(base) = runner_url {
@@ -523,6 +538,10 @@ pub fn run_scenario_file(
                                                 action: "type_text".to_string(),
                                                 ok: true,
                                                 detail: "ok".to_string(),
+                                                matched_text: None,
+                                                settled: None,
+                                                saved_screenshot: None,
+                                                visual: None,
                                             })
                                         } else {
                                             bail!("runner /inputText failed")
@@ -534,6 +553,10 @@ pub fn run_scenario_file(
                                     action: "type_text".to_string(),
                                     ok: true,
                                     detail: "skipped (pass --runner-url for text input)".to_string(),
+                                    matched_text: None,
+                                    settled: None,
+                                    saved_screenshot: None,
+                                    visual: None,
                                 })
                             }
                         }
